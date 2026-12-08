@@ -11,6 +11,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
+const APP_VERSION = '2026.12.08-a'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -300,6 +301,7 @@ function clsFromText(t) {
   return null;
 }
 const normNum = s => String(s || '').replace(/\s/g, '').toUpperCase();
+const FLIGHT_SORTS = { price: '安い順', dur: '所要時間が短い順', stops: '乗り継ぎが少ない順', dep: '出発が早い順', arr: '到着が早い順' };
 
 // アライアンス(加盟は変わることがあるので目安。検索時はGoogle側の絞り込みも併用)
 const ALLIANCES = { STAR_ALLIANCE: 'スターアライアンス', ONEWORLD: 'ワンワールド', SKYTEAM: 'スカイチーム' };
@@ -311,6 +313,15 @@ const ALLIANCE_MEMBERS = {
 const ALLIANCE_OF = {};
 for (const [a, list] of Object.entries(ALLIANCE_MEMBERS)) list.split(' ').forEach(c => (ALLIANCE_OF[c] = a));
 const allianceOf = flightNo => ALLIANCE_OF[normNum(flightNo).slice(0, 2)] || '';
+// アライアンスのバッジ(公式ロゴではなく、色分けした目印)
+const ALLIANCE_BADGE = { STAR_ALLIANCE: ['★', 'スター'], ONEWORLD: ['◎', 'ワンワールド'], SKYTEAM: ['◆', 'スカイチーム'] };
+function allianceBadges(f) {
+  const as = [...new Set((f.segs || []).map(s => allianceOf(s.num) || 'NONE'))];
+  if (as.length === 1 && as[0] === 'NONE') return '';
+  return `<div class="al-badges">${as.map(a => a === 'NONE'
+    ? '<span class="al al-none">アライアンスなし含む</span>'
+    : `<span class="al al-${a.toLowerCase()}">${ALLIANCE_BADGE[a][0]} ${ALLIANCE_BADGE[a][1]}</span>`).join('')}</div>`;
+}
 
 // Google側の結果で、区間によってクラスが違う(例: プレエコで検索したが国内線区間だけエコノミー)
 function mixedNote(f) {
@@ -357,17 +368,487 @@ function openFlightDetail(L) {
   dlg.onclick = e => { if (e.target.closest('[data-fl="close"]')) dlg.close(); };
   dlg.showModal();
 }
+/* =========================================================
+ * ホテル検索(SerpApi Google Hotels、Cloudflare Worker経由)
+ * ========================================================= */
+const addDaysISO = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const HOTEL_SORTS = { price: '安い順', rating: '評価が高い順', reviews: '口コミが多い順', dist: '近い順', cls: 'ランクが高い順' };
+const HOTEL_SERVER_SORT = { price: 3, rating: 8, reviews: 13 };
+
+function openHotelSearch(p, i) {
+  const dlg = $('#flightDlg');
+  const s = p.stops[i], pl = stopPlace(s), n = nightsOf(p, i);
+  const cin0 = (i > 0 && s.leg.date) || '';
+  const cout0 = p.stops[i + 1]?.leg.date || (cin0 && n.n ? addDaysISO(cin0, n.n) : '');
+  const hc = Object.assign({ maxPrice: 0, rating: '', classes: [], freeCancel: false, sort: 'price', km: 0 }, settings.hotelCond);
+  const st = { list: [], next: '', params: null, sort: hc.sort, km: hc.km, nights: 0 };
+  const condOn = !!(hc.maxPrice || hc.rating || hc.classes.length || hc.freeCancel || hc.km);
+
+  dlg.innerHTML = `
+    <div class="sheet-head"><h3>🛏 ${esc(pl?.name || '')} のホテル</h3><button class="icon-btn" data-fl="close" aria-label="閉じる">✕</button></div>
+    <form class="fl-form" id="htForm">
+      <label class="f"><span>エリア・キーワード</span><input name="q" value="${esc(pl?.name || '')}" autocomplete="off" placeholder="例: Phoenix downtown"></label>
+      <div class="f-row2">
+        <label class="f"><span>チェックイン</span><input type="date" name="cin" value="${esc(cin0)}"></label>
+        <label class="f"><span>チェックアウト</span><input type="date" name="cout" value="${esc(cout0)}"></label>
+      </div>
+      <details class="fl-cond" ${condOn ? 'open' : ''}><summary>条件をしぼる${condOn ? '(設定あり)' : ''}</summary>
+        <div class="f"><span>1泊の予算の上限</span>
+          <div class="range"><input type="number" name="maxPrice" value="${hc.maxPrice || ''}" min="0" step="1000" inputmode="numeric" placeholder="上限なし" style="width:9em"> 円まで</div></div>
+        <label class="f"><span>評価</span><select name="rating">
+          ${[['', '指定なし'], ['7', '3.5以上'], ['8', '4.0以上'], ['9', '4.5以上']].map(([v, l]) => `<option value="${v}" ${hc.rating === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
+        <div class="f"><span>ホテルのランク(複数選べます)</span>
+          <div class="cls-pick">${[2, 3, 4, 5].map(c => `<label><input type="checkbox" name="hcls" value="${c}" ${hc.classes.includes(c) ? 'checked' : ''}><span>${c}つ星</span></label>`).join('')}</div></div>
+        <label class="f"><span>${esc(pl?.name || '経由地')}からの距離</span><select name="km">
+          ${[[0, '指定なし'], [1, '1km以内'], [3, '3km以内'], [5, '5km以内'], [10, '10km以内'], [30, '30km以内']].map(([v, l]) => `<option value="${v}" ${hc.km === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
+        <label class="f check"><input type="checkbox" name="freeCancel" ${hc.freeCancel ? 'checked' : ''}><span>無料キャンセルできる所だけ</span></label>
+      </details>
+      <div class="btn-row">
+        <button class="primary" type="submit">検索 <small>(検索1回分)</small></button>
+        <a class="text-btn" id="ghLink" target="_blank" rel="noopener" href="#">Google Hotelsで開く ↗</a>
+      </div>
+    </form>
+    <p class="sub" id="htStatus">${settings.flightProxy ? '' : '⚠️ アプリ内で検索するには、メニュー →「設定」で中継URLを入れてください。'}</p>
+    <ul class="fl-results ht-results" id="htResults"></ul>`;
+
+  const form = $('#htForm', dlg);
+  const status = m => ($('#htStatus', dlg).textContent = m);
+  const ghUrl = () => `https://www.google.com/travel/hotels?hl=ja&curr=JPY&q=${encodeURIComponent(form.q.value.trim())}${form.cin.value ? `&dates=${form.cin.value},${form.cout.value}` : ''}`;
+  const syncLink = () => ($('#ghLink', dlg).href = ghUrl());
+  form.addEventListener('input', syncLink); syncLink();
+
+  const distKm = h => (pl && h.lat != null ? kmBetween(pl, { lat: h.lat, lng: h.lng }) : null);
+  const render = () => {
+    let list = st.list.slice();
+    if (st.km) list = list.filter(h => { const d = distKm(h); return d == null || d <= st.km; });
+    if (hc.maxPrice) list = list.filter(h => h.night == null || h.night <= hc.maxPrice);
+    const inf = (v, d = Infinity) => (v == null || v === 0 ? d : v);
+    const key = {
+      price: h => inf(h.night),
+      rating: h => -h.rating,
+      reviews: h => -h.reviews,
+      dist: h => distKm(h) ?? Infinity,
+      cls: h => -h.cls,
+    }[st.sort];
+    list.sort((a, b) => (key(a) - key(b)) || (inf(a.night) - inf(b.night)));
+    const lo = Math.min(...list.map(h => inf(h.night)));
+    $('#htResults', dlg).innerHTML = (list.length > 1 ? `<li class="sort-bar"><label>並べ替え <select name="htSort">${Object.entries(HOTEL_SORTS).map(([v, l]) =>
+      `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></li>` : '')
+      + list.map(h => {
+        const k = st.list.indexOf(h);
+        const d = distKm(h);
+        const meta = [h.cls ? '★'.repeat(h.cls) : '', h.rating ? `評価 ${h.rating}${h.reviews ? `(${h.reviews.toLocaleString()}件)` : ''}` : '', d != null ? `${d < 10 ? d.toFixed(1) : Math.round(d)}km` : '', h.type === 'vacation rental' ? '貸別荘・民泊' : ''].filter(Boolean);
+        return `<li class="multi ht-item">
+          <div class="fl-main">
+            ${h.img ? `<img class="ht-img" src="${esc(h.img)}" alt="" width="64" height="64" loading="lazy">` : '<span class="kind">🛏</span>'}
+            <div class="info">
+              <div class="name">${esc(h.name)}</div>
+              <div class="meta">${esc(meta.join(' · '))}</div>
+              ${h.amenities.length ? `<div class="itin-ext">${h.amenities.slice(0, 4).map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
+            </div>
+            ${h.night != null
+              ? `<button type="button" class="rule-pick ${h.night === lo ? 'lowest' : ''}" data-hpick="${k}">${fmtJPY(h.night)}<small>/泊 · これにする</small></button>`
+              : `<button type="button" class="chip-btn" data-hpick="${k}">価格不明 · これにする</button>`}
+          </div>
+          <details class="itin-box"><summary>詳細</summary>
+            <div class="ht-detail">
+              ${h.total != null && st.nights ? `<div>合計 <b>${fmtJPY(h.total)}</b>(${st.nights}泊)${h.nightNoTax != null && h.nightNoTax !== h.night ? ` · 税・手数料抜きは1泊 ${fmtJPY(h.nightNoTax)}` : ''}</div>` : ''}
+              ${h.checkIn || h.checkOut ? `<div class="sub">チェックイン ${esc(h.checkIn || '—')} / チェックアウト ${esc(h.checkOut || '—')}</div>` : ''}
+              ${h.prices.length ? `<div class="ht-prices">${h.prices.map(x => `<span>${esc(x.source)} <b>${fmtJPY(x.night)}</b></span>`).join('')}</div>` : ''}
+              ${h.amenities.length > 4 ? `<div class="itin-ext">${h.amenities.slice(4).map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
+              ${h.desc ? `<div class="sub">${esc(h.desc)}</div>` : ''}
+              ${h.link ? `<a class="text-btn" href="${esc(h.link)}" target="_blank" rel="noopener">ホテルのサイト ↗</a>` : ''}
+            </div>
+          </details>
+        </li>`;
+      }).join('')
+      + (st.next ? '<li class="sort-bar"><button type="button" class="chip-btn" data-hmore>もっと見る(検索1回分)</button></li>' : '');
+  };
+
+  const run = async more => {
+    status('検索中…');
+    try {
+      const j = await hotelApi(more ? { ...st.params, next_page_token: st.next } : st.params);
+      st.list = more ? [...st.list, ...j.properties] : j.properties;
+      st.next = j.next;
+      const hidden = st.list.length;
+      render();
+      const shown = $('#htResults', dlg).querySelectorAll('.ht-item').length;
+      status(shown ? `${shown}件${hidden > shown ? `(条件に合わない${hidden - shown}件を除外)` : ''} · 価格は1泊・税込みの目安` : '条件に合うホテルが見つかりませんでした。条件やキーワードを変えてみてください。');
+    } catch (err) {
+      status('検索できませんでした: ' + err.message);
+    }
+  };
+
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const q = form.q.value.trim(), cin = form.cin.value, cout = form.cout.value;
+    if (!q || !cin || !cout) { status('エリア・チェックイン・チェックアウトを入れてください'); return; }
+    if (cout <= cin) { status('チェックアウトはチェックインより後の日にしてください'); return; }
+    Object.assign(hc, {
+      maxPrice: num(form.maxPrice.value), rating: form.rating.value,
+      classes: [...form.querySelectorAll('[name="hcls"]:checked')].map(x => +x.value),
+      freeCancel: form.freeCancel.checked, km: +form.km.value,
+    });
+    st.km = hc.km;
+    settings.hotelCond = { ...hc, sort: st.sort }; saveSettings();
+    st.nights = Math.round((new Date(cout) - new Date(cin)) / 864e5);
+    st.params = {
+      q, check_in_date: cin, check_out_date: cout,
+      ...(HOTEL_SERVER_SORT[st.sort] ? { sort_by: HOTEL_SERVER_SORT[st.sort] } : {}),
+      ...(hc.maxPrice ? { max_price: hc.maxPrice } : {}),
+      ...(hc.rating ? { rating: hc.rating } : {}),
+      ...(hc.classes.length ? { hotel_class: hc.classes.join(',') } : {}),
+      ...(hc.freeCancel ? { free_cancellation: 'true' } : {}),
+    };
+    $('#htResults', dlg).innerHTML = '';
+    run(false);
+  });
+
+  dlg.onchange = e => {
+    if (e.target.name !== 'htSort') return;
+    st.sort = e.target.value; settings.hotelCond = { ...hc, sort: st.sort }; saveSettings();
+    render();
+  };
+  dlg.onclick = e => {
+    if (e.target.closest('[data-fl="close"]')) { dlg.close(); return; }
+    if (e.target.closest('[data-hmore]')) { run(true); return; }
+    const b = e.target.closest('[data-hpick]');
+    if (!b) return;
+    const h = st.list[+b.dataset.hpick];
+    const note = [h.cls ? `${h.cls}つ星` : '', h.rating ? `評価${h.rating}` : ''].filter(Boolean).join('・');
+    s.lodging = {
+      place: { name: h.name, lat: h.lat, lng: h.lng, addr: '' },
+      cost: h.night ?? 0, cur: 'JPY', note,
+      hotel: { link: h.link, img: h.img, rating: h.rating, reviews: h.reviews, cls: h.cls, total: h.total, cin: st.params.check_in_date, cout: st.params.check_out_date },
+    };
+    dlg.close(); commit(); toast('宿を設定しました');
+  };
+  dlg.showModal();
+}
+
+/* =========================================================
+ * 日程の最適化(いちばん安い日程を探す)
+ *  1. 飛行機の区間ごとに、Google Flightsの価格カレンダーを1回ずつ取得(1区間=検索1回)
+ *  2. 出発日 × 各経由地の泊数 のすべての組み合わせを端末の中で計算(検索なし)
+ *  3. (任意)上位の日程だけ、まとめ買い(周遊)の実際の価格を確認
+ * ========================================================= */
+const calendarApi = params => serpApi({ engine: 'google_flights_calendar', ...params }, j => ({
+  proxy_version: j.proxy_version,
+  prices: (j.prices || []).filter(x => x.price != null).map(x => ({ d: x.outbound_date, p: x.price, low: !!x.low_price })),
+}));
+const STOPS_OPTS = [['0', '指定なし'], ['1', '直行のみ'], ['2', '乗り継ぎ1回まで'], ['3', '乗り継ぎ2回まで']];
+const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
+
+function openOptimizer(p) {
+  const dlg = $('#flightDlg');
+  const last = p.stops.length - 1;
+  const flights = p.stops.map((s, k) => k).filter(k => k > 0 && p.stops[k].leg.mode === 'flight');
+  if (p.stops.length < 2) { toast('旅程に経由地を2つ以上入れてください'); return; }
+  if (!flights.length) { toast('飛行機の区間がありません。区間の移動手段を「飛行機」にしてください'); return; }
+  const name = k => stopPlace(p.stops[k])?.name || '';
+  const legName = k => `${name(k - 1)} → ${name(k)}`;
+
+  // 前回の設定(この案ごと)
+  const d1 = p.stops[1]?.leg.date || '';
+  const o = Object.assign({
+    start: d1, end: p.stops[last].leg.date || '', minDays: 0, maxDays: 0, lodge: 15000,
+    stops: '0', alliances: [], verify: 3, nights: {}, cls: {}, codes: {},
+    pair: flights.length >= 2 && flights[0] === 1 && flights[flights.length - 1] === last ? `${flights[0]}-${flights[flights.length - 1]}` : '',
+  }, p.opt);
+  const mid = p.stops.map((s, k) => k).filter(k => k > 0 && k < last);
+  mid.forEach(k => {
+    const s = p.stops[k];
+    if (!o.nights[s.id]) { const n = nightsOf(p, k).n || 1; o.nights[s.id] = [Math.max(0, n - 1), n + 1]; }
+  });
+  const pairs = [];
+  for (let x = 0; x < flights.length; x++) for (let y = x + 1; y < flights.length; y++) pairs.push(`${flights[x]}-${flights[y]}`);
+
+  dlg.innerHTML = `
+    <div class="sheet-head"><h3>📅 いちばん安い日程を探す</h3><button class="icon-btn" data-fl="close" aria-label="閉じる">✕</button></div>
+    <p class="sub">期間と泊数の幅を決めると、出発日と各地の泊数のすべての組み合わせから、費用が安い順に並べます。</p>
+    <form class="fl-form" id="opForm">
+      <div class="f-row2">
+        <label class="f"><span>出発できる最初の日</span><input type="date" name="start" value="${esc(o.start)}"></label>
+        <label class="f"><span>帰ってくる最後の日</span><input type="date" name="end" value="${esc(o.end)}"></label>
+      </div>
+      <div class="f"><span>旅行の日数(空欄なら制限なし)</span>
+        <div class="range"><input type="number" name="minDays" value="${o.minDays || ''}" min="1" inputmode="numeric" placeholder="—"> 日 〜
+        <input type="number" name="maxDays" value="${o.maxDays || ''}" min="1" inputmode="numeric" placeholder="—"> 日</div></div>
+
+      <h4 class="op-h">経由地の泊数の幅</h4>
+      ${mid.map(k => { const s = p.stops[k], [a, b] = o.nights[s.id]; return `
+        <div class="op-row"><span class="op-name"><span class="num stop">${k + 1}</span>${esc(name(k))}</span>
+          <span class="range"><input type="number" name="nmin-${s.id}" value="${a}" min="0" inputmode="numeric"> 〜 <input type="number" name="nmax-${s.id}" value="${b}" min="0" inputmode="numeric"> 泊</span></div>`; }).join('')}
+      <div class="f"><span>宿をまだ決めていない経由地の宿代の目安(1泊)</span>
+        <div class="range"><input type="number" name="lodge" value="${o.lodge}" min="0" step="1000" inputmode="numeric" style="width:9em"> 円</div></div>
+
+      <h4 class="op-h">飛行機の区間</h4>
+      ${flights.map(k => { const c = legCodes(p, k); const cc = o.codes[p.stops[k].id] || c; return `
+        <div class="op-leg">
+          <div class="op-name">✈️ ${esc(legName(k))}</div>
+          <div class="op-leg-f">
+            <input name="from-${k}" value="${esc(cc.from)}" autocapitalize="characters" aria-label="出発空港">→
+            <input name="to-${k}" value="${esc(cc.to)}" autocapitalize="characters" aria-label="到着空港">
+            <select name="cls-${k}" aria-label="座席クラス">${Object.entries(CLASSES).map(([v, l]) => `<option value="${v}" ${+(o.cls[p.stops[k].id] || 1) === +v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          </div>
+        </div>`; }).join('')}
+      <label class="f"><span>乗り継ぎ</span><select name="stops">${STOPS_OPTS.map(([v, l]) => `<option value="${v}" ${o.stops === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="f"><span>アライアンス(指定なしなら全社)</span>
+        <div class="cls-pick">${Object.entries(ALLIANCES).map(([v, n]) => `<label><input type="checkbox" name="alliance" value="${v}" ${o.alliances.includes(v) ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></div>
+      ${pairs.length ? `<label class="f"><span>1枚で買う区間(オープンジョー・周遊)</span><select name="pair">
+        <option value="">なし(それぞれ片道で買う)</option>
+        ${pairs.map(v => { const [a, b] = v.split('-').map(Number); return `<option value="${v}" ${o.pair === v ? 'selected' : ''}>${esc(legName(a))} + ${esc(legName(b))}</option>`; }).join('')}
+      </select></label>
+      <label class="f"><span>上位の日程を、1枚で買った場合の実際の価格で確かめる</span><select name="verify">
+        ${[[0, 'しない'], [3, '上位3つ'], [5, '上位5つ']].map(([v, l]) => `<option value="${v}" ${+o.verify === v ? 'selected' : ''}>${l}</option>`).join('')}
+      </select></label>` : ''}
+      <div class="btn-row"><button class="primary" type="submit">探す <small id="opCount"></small></button></div>
+    </form>
+    <p class="sub" id="opStatus">${settings.flightProxy ? '' : '⚠️ メニュー →「設定」で検索の中継URLを入れてください。'}</p>
+    <div id="opResults"></div>`;
+
+  const form = $('#opForm', dlg);
+  const status = m => ($('#opStatus', dlg).textContent = m);
+  const count = () => {
+    const pair = form.pair?.value, v = pair ? +form.verify.value : 0;
+    $('#opCount', dlg).textContent = `(検索 約${flights.length + v}回分)`;
+  };
+  form.addEventListener('input', count); form.addEventListener('change', count); count();
+
+  let st = null; // 計算結果
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const start = form.start.value, end = form.end.value;
+    if (!start || !end || end <= start) { status('出発できる最初の日と、帰ってくる最後の日を入れてください'); return; }
+    // 入力を読む
+    const cfg = {
+      start, end, minDays: num(form.minDays.value), maxDays: num(form.maxDays.value), lodge: num(form.lodge.value),
+      stops: form.stops.value, alliances: [...form.querySelectorAll('[name="alliance"]:checked')].map(x => x.value),
+      pair: form.pair?.value || '', verify: form.pair ? +form.verify.value : 0, nights: {}, cls: {}, codes: {},
+    };
+    for (const k of mid) {
+      const id = p.stops[k].id;
+      let a = Math.round(num(form[`nmin-${id}`].value)), b = Math.round(num(form[`nmax-${id}`].value));
+      if (b < a) [a, b] = [b, a];
+      cfg.nights[id] = [a, b];
+    }
+    for (const k of flights) {
+      const id = p.stops[k].id;
+      cfg.cls[id] = +form[`cls-${k}`].value;
+      cfg.codes[id] = { from: form[`from-${k}`].value.trim().toUpperCase().replace(/\s/g, ''), to: form[`to-${k}`].value.trim().toUpperCase().replace(/\s/g, '') };
+      if (!cfg.codes[id].from || !cfg.codes[id].to) { status(`${legName(k)} の空港コードを入れてください`); return; }
+    }
+    p.opt = cfg; saveData();
+
+    // 各区間が何日になりうるか(出発日からの日数の幅)
+    const minN = mid.map(k => cfg.nights[p.stops[k].id][0]), maxN = mid.map(k => cfg.nights[p.stops[k].id][1]);
+    const off = k => { let lo = 0, hi = 0; for (let j = 1; j < k; j++) { lo += minN[j - 1]; hi += maxN[j - 1]; } return [lo, hi]; };
+    const span = off(last)[0];
+    const lastStart = addDaysISO(end, -span);
+    if (lastStart < start) { status('期間が短すぎます。泊数の下限の合計が、期間に収まりません'); return; }
+    const range = k => { const [lo, hi] = off(k); const a = addDaysISO(start, lo); let b = addDaysISO(start, hi + dayDiff(start, lastStart)); if (b > end) b = end; return [a, b]; };
+
+    // 1. 価格カレンダー
+    status(`価格カレンダーを取得中…(${flights.length}区間)`);
+    $('#opResults', dlg).innerHTML = '';
+    const cal = {};
+    const extra = { ...(cfg.stops !== '0' ? { stops: cfg.stops } : {}), ...(cfg.alliances.length ? { include_airlines: cfg.alliances.join(',') } : {}) };
+    const errs = [];
+    await Promise.all(flights.map(async k => {
+      const id = p.stops[k].id, [a, b] = range(k), c = cfg.codes[id];
+      const q = { type: 2, date_range_start: a, date_range_end: b, travel_class: cfg.cls[id], ...extra };
+      try {
+        let j;
+        try { j = await calendarApi({ ...q, departure_id: c.from, arrival_id: c.to }); }
+        catch (err) { // 複数空港を受け付けない場合は、最初の空港だけで
+          if (!c.from.includes(',') && !c.to.includes(',')) throw err;
+          j = await calendarApi({ ...q, departure_id: c.from.split(',')[0], arrival_id: c.to.split(',')[0] });
+        }
+        cal[k] = new Map(j.prices.map(x => [x.d, x.p]));
+        cal[k].range = [a, b]; cal[k].list = j.prices;
+      } catch (err) { errs.push(`${legName(k)}: ${err.message}`); }
+    }));
+    if (errs.length) { status('価格を取得できませんでした: ' + errs.join(' / ')); return; }
+
+    // 2. すべての組み合わせ
+    const dailyJPY = toJPY(num(p.daily?.amount), p.daily?.cur || 'USD');
+    const lodgeJPY = mid.map(k => (p.stops[k].lodging ? toJPY(num(p.stops[k].lodging.cost), p.stops[k].lodging.cur) : cfg.lodge));
+    const results = [];
+    let tried = 0;
+    const ns = new Array(mid.length).fill(0);
+    const evalAt = d0 => {
+      // 区間ごとの日付
+      const dates = { 1: d0 };
+      let cur = d0;
+      for (let k = 2; k <= last; k++) { cur = addDaysISO(cur, ns[k - 2]); dates[k] = cur; }
+      if (dates[last] > end) return;
+      const days = dayDiff(d0, dates[last]) + 1;
+      if (cfg.minDays && days < cfg.minDays) return;
+      if (cfg.maxDays && days > cfg.maxDays) return;
+      tried++;
+      let fl = 0;
+      const fp = {};
+      for (const k of flights) { const v = cal[k].get(dates[k]); if (v == null) return; fp[k] = v; fl += v; }
+      const lodging = ns.reduce((s, n, j) => s + n * lodgeJPY[j], 0);
+      const daily = dailyJPY * days;
+      results.push({ dates, nights: ns.slice(), days, fp, flight: fl, lodging, daily, total: fl + lodging + daily });
+    };
+    const rec = j => {
+      if (j === mid.length) {
+        for (let d = start; d <= lastStart; d = addDaysISO(d, 1)) evalAt(d);
+        return;
+      }
+      for (let n = minN[j]; n <= maxN[j]; n++) { ns[j] = n; rec(j + 1); }
+    };
+    rec(0);
+    results.sort((a, b) => a.total - b.total);
+    if (!results.length) { status(`条件に合う日程が見つかりませんでした(${tried}通りを確認)。期間・日数・泊数の幅を広げてみてください`); return; }
+    st = { cfg, results: results.slice(0, 10), tried, cal, all: results.length };
+    draw();
+
+    // 3. 上位を、1枚で買った場合の実際の価格で確認
+    if (cfg.pair && cfg.verify) {
+      const [a, b] = cfg.pair.split('-').map(Number);
+      const ia = p.stops[a].id, ib = p.stops[b].id;
+      const seen = new Map();
+      for (const r of results) {
+        if (seen.size >= cfg.verify) break;
+        const key = r.dates[a] + '|' + r.dates[b];
+        if (!seen.has(key)) seen.set(key, r);
+      }
+      status(`上位の日程を1枚で買った場合の価格で確認中…(検索${seen.size}回分)`);
+      const legs = [[a, ia], [b, ib]];
+      await Promise.all([...seen.keys()].map(async key => {
+        const [da, db] = key.split('|');
+        try {
+          const j = await flightApi({
+            type: 3, travel_class: cfg.cls[ia], ...extra,
+            multi_city_json: JSON.stringify(legs.map(([k, id], n) => ({ departure_id: cfg.codes[id].from, arrival_id: cfg.codes[id].to, date: n ? db : da }))),
+          });
+          const ps = [...(j.best_flights || []), ...(j.other_flights || [])].map(x => x.price).filter(x => x != null);
+          seen.set(key, ps.length ? Math.min(...ps) : null);
+        } catch { seen.set(key, undefined); }
+      }));
+      // 確認できた日程は、片道の合計と比べて安いほうを使う
+      for (const r of results) {
+        const v = seen.get(r.dates[a] + '|' + r.dates[b]);
+        if (typeof v !== 'number') continue;
+        r.bundle = { price: v, oneway: r.fp[a] + r.fp[b], a, b };
+        if (v < r.bundle.oneway) { r.flight += v - r.bundle.oneway; r.total += v - r.bundle.oneway; }
+      }
+      results.sort((x, y) => x.total - y.total);
+      st.results = results.slice(0, 10);
+      draw();
+    }
+  });
+
+  const draw = () => {
+    const { results, tried, cal, cfg, all } = st;
+    const best = results[0].total;
+    status(`${tried.toLocaleString()}通りの日程を比べました(条件に合う${all.toLocaleString()}通り)。上から安い順です`);
+    const strip = k => {
+      const c = cal[k], lo = Math.min(...c.list.map(x => x.p)), hi = Math.max(...c.list.map(x => x.p));
+      const pick = results[0].dates[k];
+      return `<div class="op-cal"><div class="op-name">✈️ ${esc(legName(k))} <small>${fmtJPY(lo)}〜${fmtJPY(hi)}</small></div>
+        <div class="cal-bars">${c.list.map(x => `<span class="${x.d === pick ? 'pick' : ''} ${x.p === lo ? 'low' : ''}" style="--h:${hi > lo ? 20 + 80 * (x.p - lo) / (hi - lo) : 50}%" title="${esc(fmtDate(x.d))} ${fmtJPY(x.p)}"><i></i><small>${+x.d.slice(8)}</small></span>`).join('')}</div></div>`;
+    };
+    $('#opResults', dlg).innerHTML = `
+      <ol class="op-list">${results.map((r, n) => `
+        <li>
+          <div class="op-top">
+            <span class="op-rank">${n + 1}</span>
+            <div class="info">
+              <div class="name">${esc(fmtDate(r.dates[1]))} 出発 · ${r.days}日間</div>
+              <div class="meta">✈️ ${fmtJPY(r.flight)} · 🛏 ${fmtJPY(r.lodging)} · 🍔 ${fmtJPY(r.daily)}${r.bundle ? ` · ${r.bundle.price < r.bundle.oneway ? `<b class="lv-low">1枚で買うと${fmtJPY(r.bundle.oneway - r.bundle.price)}安い(確認済み)</b>` : '片道で買うほうが安い(確認済み)'}` : ''}</div>
+            </div>
+            <div class="op-total"><b>${fmtJPY(r.total)}</b>${n ? `<small>+${fmtJPY(r.total - best)}</small>` : '<small class="lv-low">最安</small>'}</div>
+          </div>
+          <div class="op-chain">${p.stops.map((s, k) => {
+            const parts = [];
+            if (k > 0) {
+              const L = s.leg, m = LEGS[L.mode] || LEGS.other;
+              parts.push(`<span class="op-leg-chip ${L.mode === 'flight' ? 'fl' : ''}">${esc(fmtDate(r.dates[k]))} ${m.icon}${L.mode === 'flight' ? ' ' + fmtJPY(r.fp[k]) : ''}</span>`);
+            }
+            const mi = mid.indexOf(k);
+            parts.push(`<span class="op-stop">${esc(name(k))}${mi >= 0 ? ` <b>${r.nights[mi]}泊</b>` : ''}</span>`);
+            return parts.join('');
+          }).join('<span class="op-arrow">›</span>')}</div>
+          <button type="button" class="chip-btn" data-opuse="${n}">この日程にする</button>
+        </li>`).join('')}</ol>
+      <h4 class="op-h">区間ごとの価格カレンダー(1位の日程の日を強調)</h4>
+      ${flights.map(strip).join('')}
+      <p class="sub">※ 価格はGoogle Flightsのカレンダーの目安(片道・1人)です。実際の便は「この日程にする」のあと、各区間の「便を探す」で選んでください。陸路やスポットなど、日程で変わらない費用は比較に含めていません。</p>`;
+  };
+
+  dlg.onchange = null;
+  dlg.onclick = e => {
+    if (e.target.closest('[data-fl="close"]')) { dlg.close(); return; }
+    const b = e.target.closest('[data-opuse]');
+    if (!b || !st) return;
+    const r = st.results[+b.dataset.opuse], cfg = st.cfg;
+    // 日付が変わる飛行機の区間は、選んでいた便を外して、カレンダーの価格を目安として入れる
+    const changed = k => p.stops[k].leg.mode === 'flight' && (p.stops[k].leg.date !== r.dates[k] || !p.stops[k].leg.flight);
+    for (let k = 1; k <= last; k++) if (changed(k)) unbundle(p, p.stops[k].leg);
+    for (let k = 1; k <= last; k++) {
+      const L = p.stops[k].leg, d = r.dates[k];
+      if (L.mode === 'flight') {
+        const id = p.stops[k].id;
+        if (L.date !== d || !L.flight) Object.assign(L, { flight: null, cost: r.fp[k], cur: 'JPY', bundle: null });
+        L.fromCodes = cfg.codes[id].from; L.toCodes = cfg.codes[id].to;
+      }
+      L.date = d;
+    }
+    if (r.bundle && r.bundle.price < r.bundle.oneway) {
+      const La = p.stops[r.bundle.a].leg, Lb = p.stops[r.bundle.b].leg;
+      if (!La.flight && !Lb.flight) {
+        Object.assign(La, { cost: r.bundle.price, bundle: p.stops[r.bundle.b].id });
+        Object.assign(Lb, { cost: 0, bundle: p.stops[r.bundle.a].id });
+      }
+    }
+    mid.forEach((k, j) => (p.stops[k].nights = r.nights[j]));
+    dlg.close(); commit();
+    toast('日程を反映しました。各区間の「便を探す」で実際の便を選べます', 5000);
+  };
+  dlg.showModal();
+}
+
 const flightCache = load(K.flights, {});
-async function flightApi(params) {
-  if (!settings.flightProxy) throw new Error('フライト検索の中継URLが未設定です(メニュー →「設定」)');
+const flightApi = params => serpApi({ engine: 'google_flights', ...params });
+// ホテルは結果が大きいので、使う項目だけにしてから保存する
+const hotelApi = params => serpApi({ engine: 'google_hotels', ...params }, j => ({
+  proxy_version: j.proxy_version,
+  next: j.serpapi_pagination?.next_page_token || '',
+  properties: (j.properties || []).map(h => ({
+    name: h.name, type: h.type, link: h.link || '', token: h.property_token || '',
+    lat: h.gps_coordinates?.latitude, lng: h.gps_coordinates?.longitude,
+    night: h.rate_per_night?.extracted_lowest ?? null, nightNoTax: h.rate_per_night?.extracted_before_taxes_fees ?? null,
+    total: h.total_rate?.extracted_lowest ?? null,
+    cls: h.extracted_hotel_class || 0, rating: h.overall_rating || 0, reviews: h.reviews || 0,
+    img: h.images?.[0]?.thumbnail || '', amenities: h.amenities || [],
+    checkIn: h.check_in_time || '', checkOut: h.check_out_time || '',
+    prices: (h.prices || []).map(x => ({ source: x.source, night: x.rate_per_night?.extracted_lowest ?? null })).filter(x => x.night != null).slice(0, 6),
+    desc: h.description || '',
+  })),
+}));
+async function serpApi(params, slim = x => x) {
+  if (!settings.flightProxy) throw new Error('検索の中継URLが未設定です(メニュー →「設定」)');
   const u = new URL(settings.flightProxy);
   Object.entries({ hl: 'ja', gl: 'jp', currency: 'JPY', adults: 1, ...params }).forEach(([k, v]) => u.searchParams.set(k, v));
   const key = u.search;
   const hit = flightCache[key];
   if (hit && Date.now() - hit.t < 6 * 3600e3) return hit.j; // 6時間は使い回して検索回数を節約
   const res = await fetch(u);
-  const j = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok || j.error) throw new Error(j.error || `HTTP ${res.status}`);
+  let j = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok || j.error) {
+    const m = j.error || `HTTP ${res.status}`;
+    throw new Error(/使えない検索の種類/.test(m) ? m + '。中継プログラムが古い版です。README の手順で worker/flights-proxy.js を Cloudflare に貼り直してください' : m);
+  }
+  if (params.engine !== 'google_flights' && !j.proxy_version) throw new Error('中継プログラムが古い版です。README の手順で worker/flights-proxy.js を Cloudflare に貼り直してください');
+  j = slim(j);
   for (const k in flightCache) if (Date.now() - flightCache[k].t > 6 * 3600e3) delete flightCache[k];
   flightCache[key] = { t: Date.now(), j };
   store(K.flights, flightCache);
@@ -604,6 +1085,7 @@ function viewTimeline(p) {
       ${c.driveM ? `<span>運転 ${fmtMi(c.driveM)} / ${fmtDur(c.driveS)}</span>` : ''}
       ${chips ? `<div class="chips">${chips}</div>` : ''}
     </div>
+    ${p.stops.some((x, k) => k > 0 && x.leg.mode === 'flight') ? '<button class="add-btn opt-btn" data-act="optimize">📅 いちばん安い日程を探す</button>' : ''}
     <h3 class="sec">旅程</h3>
     ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・下の「まだ入れていない場所」へドラッグで外せます</p>' : '<p class="empty">行きたい場所を追加して、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も経由地として入れてください。</p>'}
     <ol class="tl">${items}</ol>
@@ -646,11 +1128,12 @@ function viewStop(p, i) {
   });
   const prevLodging = p.stops[i - 1]?.lodging;
   const lodging = s.lodging
-    ? `<ul class="list"><li class="item" data-act="editLodging"><span class="kind">🛏</span>
+    ? `<ul class="list"><li class="item" data-act="editLodging">${s.lodging.hotel?.img ? `<img class="ht-img sm" src="${esc(s.lodging.hotel.img)}" alt="" width="40" height="40" loading="lazy">` : '<span class="kind">🛏</span>'}
         <div class="info"><div class="name">${esc(s.lodging.place?.name || '宿(場所未設定)')}</div>
         <div class="meta">${esc([fmtMoney(num(s.lodging.cost), s.lodging.cur) + ' / 泊 × ' + n.n + '泊', s.lodging.note].filter(Boolean).join(' · '))}</div></div>
-        <span class="chev">›</span></li></ul>`
-    : `<div class="btn-row"><button class="add-btn" data-act="editLodging">＋ 宿を設定</button>
+        <span class="chev">›</span></li></ul>
+        <div class="btn-row"><button class="add-btn ghost" data-act="findHotel">🔍 別のホテルを探す</button>${s.lodging.hotel?.link ? `<a class="add-btn ghost" href="${esc(s.lodging.hotel.link)}" target="_blank" rel="noopener">ホテルのサイト ↗</a>` : ''}</div>`
+    : `<div class="btn-row"><button class="add-btn" data-act="findHotel">🔍 ホテルを探す</button><button class="add-btn ghost" data-act="editLodging">＋ 手入力で設定</button>
         ${prevLodging ? '<button class="add-btn ghost" data-act="copyLodging">前の経由地と同じ宿</button>' : ''}</div>`;
   const c = stopCost(p, i);
   const arr = i > 0 ? s.leg.date : '', dep = p.stops[i + 1]?.leg.date || '';
@@ -1079,7 +1562,7 @@ function openFlightSearch(p, i) {
   const pairs = p.stops.map((x, k) => ({ x, k })).filter(({ x, k }) => k > 0 && k !== i && x.leg.mode === 'flight');
   const pairSel = L.bundle ? p.stops.findIndex(x => x.id === L.bundle) : '';
   const clsDefault = typeof L.flight?.cls === 'number' ? [...new Set([1, L.flight.cls])] : (settings.flightClasses || [1]);
-  let state = { step: 0, results: [], legsOrder: null, params: null, first: null, classes: [1], cls: 1, last: null, mix: null, rule: null };
+  let state = { sort: settings.flightSort || 'price', step: 0, results: [], legsOrder: null, params: null, first: null, classes: [1], cls: 1, last: null, mix: null, rule: null };
   const mixRule = () => Object.assign({ hours: 4, short: 1, long: 3 }, settings.mixRule);
   const rule0 = mixRule();
   const clsMode = settings.flightClsMode === 'rule' ? 'rule' : 'same';
@@ -1152,6 +1635,11 @@ function openFlightSearch(p, i) {
   form.addEventListener('input', () => {
     $('#gfLink', dlg).href = gfUrl(form.from.value.trim(), form.to.value.trim(), form.date.value);
   });
+  dlg.onchange = e => {
+    if (e.target.name !== 'flSort') return;
+    state.sort = e.target.value; settings.flightSort = state.sort; saveSettings();
+    reshow();
+  };
   form.addEventListener('change', e => {
     if (e.target.name !== 'clsMode') return;
     form.querySelectorAll('[data-mode]').forEach(el => (el.hidden = el.dataset.mode !== e.target.value));
@@ -1228,16 +1716,23 @@ function openFlightSearch(p, i) {
     const cs = byCls.map(x => x.c);
     const max = state.cond?.maxPrice || 0;
     let rows = [...map.values()];
+    let priceKey;
     if (state.rule) {
       rows.forEach(r => (r.rule = ruleInfo(r)));
       if (max) rows = rows.filter(r => r.rule.pending || (r.rule.total != null && r.rule.total <= max));
-      const key = r => r.rule.total ?? (r.rule.pending ? 1e12 : 2e12);
-      rows.sort((a, b) => key(a) - key(b));
+      priceKey = r => r.rule.total ?? (r.rule.pending ? 1e12 : 2e12);
     } else {
       if (max) rows = rows.filter(r => cs.some(c => r.prices[c] != null && r.prices[c] <= max));
-      const minOf = r => Math.min(...cs.map(c => r.prices[c] ?? Infinity));
-      rows.sort((a, b) => minOf(a) - minOf(b));
+      priceKey = r => Math.min(...cs.map(c => (r.prices[c] != null && !(max && r.prices[c] > max) ? r.prices[c] : Infinity)));
     }
+    const sortKey = {
+      price: priceKey,
+      dur: r => r.f.mins,
+      stops: r => r.f.segs.length,
+      dep: r => tms(r.f.dep.time),
+      arr: r => tms(r.f.arr.time),
+    }[state.sort] || priceKey;
+    rows.sort((a, b) => (sortKey(a) - sortKey(b)) || (priceKey(a) - priceKey(b)));
     state.results = rows.slice(0, 30);
     state.cs = cs;
     const over = v => !!max && v != null && v > max;
@@ -1251,7 +1746,9 @@ function openFlightSearch(p, i) {
       ...(state.rule ? [`<div><span>ルールどおりの最安</span><b>${isFinite(ruleBest) ? fmtJPY(ruleBest) : '—'}</b></div>`] : []),
       ...(cs.length > 1 || state.rule ? cs.map(c => `<div><span>通しで${CLASSES[c]}の最安</span><b>${isFinite(cheapest[c]) ? fmtJPY(cheapest[c]) : '—'}</b></div>`) : []),
     ];
-    const summary = sumCells.length && state.results.length ? `<li class="cls-sum">${sumCells.join('')}</li>` : '';
+    const summary = (sumCells.length && state.results.length ? `<li class="cls-sum">${sumCells.join('')}</li>` : '')
+      + (state.results.length > 1 ? `<li class="sort-bar"><label>並べ替え <select name="flSort">${Object.entries(FLIGHT_SORTS).map(([v, n]) =>
+        `<option value="${v}" ${state.sort === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label></li>` : '');
     const one = cs.length === 1 && !state.rule;
     $('#flResults', dlg).innerHTML = summary + state.results.map((r, k) => {
       const f = r.f, ri = r.rule;
@@ -1272,6 +1769,7 @@ function openFlightSearch(p, i) {
             <div class="name">${esc(flightLine(f))}</div>
             <div class="meta">${esc(`${f.airlines.join(' / ')} ${f.numbers.join('→')} · ${fmtDur(f.mins * 60)} · ${flightStops(f)}`)}</div>
             ${f.segs.length > 1 ? `<div class="meta">${esc(f.segs.map(s => `${s.from}→${s.to} ${fmtDur(s.mins * 60)}`).join(' / '))}</div>` : ''}
+            ${allianceBadges(f)}
             ${one && mixedNote(f) ? `<div class="meta warn-txt">${esc(mixedNote(f))}</div>` : ''}
             ${state.us?.has(rowKey(f)) ? `<div class="meta us-price">🇺🇸 アメリカ向け ${fmtUSD(state.us.get(rowKey(f)))}(約${fmtJPY(state.us.get(rowKey(f)) * settings.rate)})</div>` : ''}
           </div>
@@ -2003,6 +2501,7 @@ async function planMenu(p) {
 
 async function mainMenu() {
   const v = await actionSheet([
+    { title: `旅プラン ${APP_VERSION}` },
     { v: 'settings', label: '設定(APIキー・フライト検索・為替・ガソリン)' },
     { v: 'rate', label: '為替レートを最新にする' },
     { v: 'export', label: 'データを書き出す(バックアップ)' },
@@ -2112,6 +2611,7 @@ $('#view').addEventListener('click', e => {
     case 'rmStop': removeStopWithUndo(p, ui.stop); break;
     case 'rmStopAt': removeStopWithUndo(p, i); break;
     case 'editLodging': editLodging(p, s); break;
+    case 'findHotel': openHotelSearch(p, ui.stop); break;
     case 'copyLodging': s.lodging = clone(p.stops[ui.stop - 1].lodging); commit(); break;
     case 'addSpot':
       openPicker({
@@ -2128,6 +2628,7 @@ $('#view').addEventListener('click', e => {
     }
     case 'rmSpot': s.spots.splice(j, 1); commit(); break;
     case 'planMenu': planMenu(p); break;
+    case 'optimize': openOptimizer(p); break;
     case 'newPlan': { const c = newPlan(nextPlanName()); data.plans.push(c); ui.planId = c.id; ui.stop = -1; ui.tab = 'plan'; commit(); break; }
     case 'openPlan': ui.planId = t.dataset.id; ui.stop = -1; ui.tab = 'plan'; saveUi(); render(true); break;
     case 'settings': openSettings(); break;

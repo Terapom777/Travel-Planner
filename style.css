@@ -403,3 +403,65 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .split-list .itin-box { margin-left: 0; }
 .us-price { color: var(--accent); }
 .cls-pick span.sub { border: 0; padding: 0; border-radius: 0; color: var(--muted); font-size: 12px; cursor: default; }
+
+/* ---------- 並べ替え・アライアンス ---------- */
+.fl-results li.sort-bar { display: flex; justify-content: flex-end; border-bottom: 0; padding: 4px 0; cursor: default; }
+.fl-results li.sort-bar:active { background: none; }
+.sort-bar label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.sort-bar select { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); width: auto; }
+.al-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.al { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; color: #fff; white-space: nowrap; }
+.al-star_alliance { background: #1f2937; }
+.al-oneworld { background: #4b2a85; }
+.al-skyteam { background: #0b5cad; }
+.al-none { background: none; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
+@media (prefers-color-scheme: dark) { .al-star_alliance { background: #4b5563; } .al-oneworld { background: #6d4bb0; } .al-skyteam { background: #2b7bd0; } }
+
+/* ---------- ホテル ---------- */
+.ht-img { flex: 0 0 64px; width: 64px; height: 64px; object-fit: cover; border-radius: 10px; background: var(--bg-2); }
+.ht-img.sm { flex-basis: 40px; width: 40px; height: 40px; border-radius: 8px; }
+.ht-item .fl-main { align-items: flex-start; }
+.ht-item .rule-pick { align-self: center; }
+.rule-pick.lowest { box-shadow: 0 0 0 2px #15803d inset; }
+.ht-item .itin-box { margin-left: 74px; }
+.ht-detail { display: grid; gap: 6px; font-size: 13px; padding: 6px 0; }
+.ht-detail .sub { margin: 0; }
+.ht-prices { display: flex; flex-wrap: wrap; gap: 6px; }
+.ht-prices span { font-size: 12px; padding: 3px 8px; border-radius: 8px; background: var(--bg-2); }
+a.add-btn { display: inline-flex; align-items: center; text-decoration: none; }
+
+/* ---------- 日程の最適化 ---------- */
+.opt-btn { width: 100%; margin-top: 8px; }
+.op-h { margin: 10px 0 2px; font-size: 14px; }
+.op-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.op-name { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
+.op-name small { font-weight: 400; color: var(--muted); }
+.op-row .range input { width: 4em; }
+.op-leg { display: grid; gap: 4px; }
+.op-leg-f { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.op-leg-f input { width: 8em; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); color: var(--text); }
+.op-leg-f select { width: auto; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+.op-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.op-list > li { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
+.op-list > li:first-child { border-color: var(--accent); border-width: 2px; }
+.op-list > li > .chip-btn { justify-self: end; }
+.op-top { display: flex; align-items: center; gap: 10px; }
+.op-top .info { flex: 1; min-width: 0; }
+.op-rank { flex: 0 0 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-2); font-weight: 700; font-size: 13px; }
+.op-list > li:first-child .op-rank { background: var(--accent); color: var(--bg); }
+.op-total { display: flex; flex-direction: column; align-items: flex-end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.op-total b { font-size: 17px; }
+.op-total small { font-size: 11px; color: var(--muted); }
+.op-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; }
+.op-stop { font-weight: 600; }
+.op-stop b { color: var(--accent); }
+.op-leg-chip { padding: 1px 6px; border-radius: 6px; background: var(--bg-2); color: var(--muted); white-space: nowrap; }
+.op-leg-chip.fl { color: var(--text); }
+.op-arrow { color: var(--muted); }
+.op-cal { margin: 8px 0; }
+.cal-bars { display: flex; gap: 2px; align-items: flex-end; height: 70px; overflow-x: auto; padding-top: 4px; }
+.cal-bars span { flex: 1 0 14px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
+.cal-bars i { display: block; width: 100%; height: var(--h); background: var(--line); border-radius: 3px 3px 0 0; }
+.cal-bars span.low i { background: #15803d; }
+.cal-bars span.pick i { background: var(--accent); }
+.cal-bars small { font-size: 9px; color: var(--muted); line-height: 1.4; }
