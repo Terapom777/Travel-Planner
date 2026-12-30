@@ -21,7 +21,7 @@ function storeSafe(k, v) {
   setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
 }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-g'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-h'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -1045,22 +1045,7 @@ function usedIn(id) {
   return out.join(', ');
 }
 
-/* このプランでまだ使っていない場所(=トレイ) */
-function isPlaced(p, id) { return p.stops.some(s => s.candId === id || s.spots.includes(id)); }
-const trayOf = p => data.candidates.filter(c => !isPlaced(p, c.id));
-
-function trayItem(c) {
-  const meta = [
-    num(c.cost) ? fmtMoney(num(c.cost), c.cur) : '',
-    PRICE[c.price] || '',
-    c.rating ? '★' + c.rating : '',
-    c.memo,
-  ].filter(Boolean).join(' · ');
-  return `<li class="item" data-cand="${c.id}">
-    <span class="pin ${c.must ? 'must' : ''}" data-act="focus" data-id="${c.id}">${c.must ? '★' : '●'}</span>
-    <div class="info" data-act="editCand" data-id="${c.id}"><div class="name">${esc(c.name)}</div><div class="meta">${esc(meta || c.addr)}</div></div>
-    <button class="place-btn-sm" data-act="place" data-id="${c.id}">入れる</button></li>`;
-}
+const isPlaced = (p, id) => p.stops.some(s => s.candId === id || s.spots.includes(id));
 
 /* ---------- プラン ---------- */
 function viewPlan() {
@@ -1158,7 +1143,6 @@ function viewTimeline(p) {
   const c = planCost(p);
   const chips = [['✈️', c.flight], ['🚗', c.ground], ['🛏', c.lodging], ['🚇', c.local], ['🎟', c.sight], ['🍔', c.daily]]
     .filter(x => x[1]).map(x => `${x[0]} ${fmtJPY(x[1])}`).join('　');
-  const tray = trayOf(p);
   const items = p.stops.map((s, i) => `<li class="tl-item" data-stop="${s.id}">${i > 0 ? legCard(p, i) : ''}${stopCard(p, i)}</li>`).join('');
   return `
     <div class="summary">
@@ -1168,17 +1152,11 @@ function viewTimeline(p) {
     </div>
     ${p.stops.some((x, k) => k > 0 && x.leg.mode === 'flight') ? '<button class="add-btn opt-btn" data-act="optimize">📅 いちばん安い日程を探す</button>' : ''}
     <h3 class="sec">旅程</h3>
-    ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・下の「まだ入れていない場所」へドラッグで外せます</p>' : '<p class="empty">「＋ 場所を追加」から、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も入れてください。</p>'}
+    ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・✕で外せます</p>' : '<p class="empty">「＋ 場所を追加」から、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も入れてください。</p>'}
     <ol class="tl">${items}</ol>
     <button class="add-btn" data-act="addCand">＋ 場所を追加</button>
+    <p class="sub">選ぶとすぐ旅程に入ります。観光地やお店は、旅程の町を開いて「＋ スポットを追加」からも入れられます</p>
     ${rentalSection(p)}
-    <div class="tray">
-      <h3 class="sec">まだ入れていない場所 <span class="count">${tray.length}</span></h3>
-      ${tray.length ? '<p class="drag-hint">「入れる」か、上の旅程の好きな位置へドラッグ</p>' : ''}
-      <ul class="list">${tray.map(trayItem).join('')}</ul>
-      ${tray.length ? '' : '<p class="sub">「＋ 場所を追加」で「あとで決める」を選んだ場所が、ここに並びます。</p>'}
-      <p class="sub">地図のお店・観光地アイコンや、好きな地点をタップしても追加できます</p>
-    </div>
     <h3 class="sec">食費・その他(1日あたり)</h3>
     <div class="money-row">
       <input type="number" inputmode="decimal" step="any" data-field="dailyAmount" value="${esc(p.daily?.amount ?? 0)}" aria-label="金額">
@@ -1335,7 +1313,7 @@ async function fetchPlaceById(id) {
 function popup(pos, html, onAdd) {
   const div = document.createElement('div');
   div.className = 'map-pop';
-  div.innerHTML = html + '<button type="button" class="primary">＋ 行きたい場所に追加</button>';
+  div.innerHTML = html + '<button type="button" class="primary">＋ 旅程に追加</button>';
   div.querySelector('button').onclick = () => { infoWin.close(); onAdd(); };
   infoWin.setContent(div);
   infoWin.setPosition(pos);
@@ -1351,7 +1329,7 @@ async function onMapClick(e) {
     try {
       const r = await fetchPlaceById(e.placeId);
       const exists = data.candidates.find(x => x.pid === r.pid);
-      popup(e.latLng, `<div class="pop-name">${esc(r.name)}</div><div class="pop-meta">${esc([PRICE[r.price], r.rating ? '★' + r.rating : '', r.addr].filter(Boolean).join(' · '))}</div>${exists ? '<div class="pop-meta">(行きたい場所に追加済み)</div>' : ''}`,
+      popup(e.latLng, `<div class="pop-name">${esc(r.name)}</div><div class="pop-meta">${esc([PRICE[r.price], r.rating ? '★' + r.rating : '', r.addr].filter(Boolean).join(' · '))}</div>${exists ? '<div class="pop-meta">(登録済み)</div>' : ''}`,
         () => addAndPlace(ensureCand(r)));
     } catch (err) { toast('場所の情報を取得できませんでした: ' + err.message); }
     return;
@@ -1422,8 +1400,6 @@ function drawMap() {
     const p = curPlan();
     const si = ui.tab === 'plan' ? ui.stop : -1;
     if (si === -1) {
-      // まだ入れていない場所はグレー(★必須は赤)で表示
-      trayOf(p).forEach(c => { addPin(c, c.must ? '★' : '', c.must ? COL.must : COL.gray, `未配置: ${c.name}`); pts.push(c); });
       p.stops.forEach((s, i) => {
         if (i > 0) drawLeg(p, i);
         const c = stopPlace(s);
@@ -1486,9 +1462,9 @@ function renderPickerCands() {
   const list = data.candidates.filter(c => !ctx.exclude?.(c) || added.has(c.id))
     .sort((a, b) => (ctx.plan ? isPlaced(ctx.plan, a.id) - isPlaced(ctx.plan, b.id) : 0));
   box.innerHTML = list.length
-    ? `<h3 class="sec">行きたい場所から選ぶ</h3><ul class="results">${list.map(c => `
-        <li><div class="info"><div class="name">${c.must ? '★ ' : ''}${esc(c.name)}</div><div class="meta">${esc(usedIn(c.id) || '未配置 · ' + c.addr)}</div></div>
-        <button class="pick-btn ${added.has(c.id) ? 'done' : ''}" data-cand="${c.id}">${added.has(c.id) ? '✓ 追加' : '追加'}</button></li>`).join('')}</ul>`
+    ? `<h3 class="sec">登録済みの場所から選ぶ</h3><ul class="results">${list.map(c => `
+        <li><div class="info"><div class="name">${c.must ? '★ ' : ''}${esc(c.name)}</div><div class="meta">${esc(usedIn(c.id) || c.addr)}</div></div>
+        <button class="pick-btn ${added.has(c.id) ? 'done' : ''}" data-cand="${c.id}">${added.has(c.id) ? '✓ 追加' : '追加'}</button>${usedIn(c.id) ? '' : `<button class="rm-btn" data-delcand="${c.id}" aria-label="登録を消す" title="登録を消す">✕</button>`}</li>`).join('')}</ul>`
     : '<p class="sub">上で検索して追加できます。</p>';
 }
 function renderPickerResults() {
@@ -1518,6 +1494,12 @@ $('#pickerForm').addEventListener('submit', async e => {
 $('#picker').addEventListener('click', e => {
   const ctx = pickerCtx;
   if (!ctx) return;
+  const del = e.target.closest('[data-delcand]');
+  if (del) {
+    const c = candById(del.dataset.delcand);
+    if (c && !usedIn(c.id) && confirm(`「${c.name}」の登録を消しますか?`)) { data.candidates = data.candidates.filter(x => x !== c); saveData(); renderPickerCands(); }
+    return;
+  }
   const tb = e.target.closest('[data-type]');
   const rb = e.target.closest('[data-res]');
   const cb = e.target.closest('[data-cand]');
@@ -2371,6 +2353,19 @@ function nearestStop(p, c) {
   return best;
 }
 
+/* 遠回りが少ない位置に、聞かずにすぐ入れる。位置はあとからドラッグで変えられる */
+function addNow(p, c) {
+  const before = clone(p.stops), had = p.stops.filter(s => s.leg.flight).length;
+  const k = bestInsert(p, c);
+  insertStop(p, c, k);
+  const lost = p.stops.filter(s => s.leg.flight).length < had;
+  ui.stop = -1;
+  commit();
+  document.querySelectorAll('.tl-item')[k]?.scrollIntoView({ block: 'center' });
+  toast(`「${c.name}」を旅程の${k + 1}番目に入れました${lost ? '(前後の便の選択は解除しました)' : ''}`, 6000,
+    { label: '元に戻す', fn: () => { p.stops = before; commit(); } });
+}
+
 /* 経由地として入れる位置を選んで、旅程に入れる */
 async function placeStop(p, c) {
   const nameOf = i => stopPlace(p.stops[i])?.name || '(削除された場所)';
@@ -2397,7 +2392,6 @@ async function placeCand(p, c) {
     { title: `「${c.name}」をどう入れますか?` },
     { v: 'stop', label: '📍 旅程の順番に入れる(次に移動する町・空港・泊まる所)' },
     ...(p.stops.length ? [{ v: 'spot', label: '🎯 旅程にある町で立ち寄る(観光地・お店など)' }] : []),
-    { v: 'later', label: '🕒 あとで決める(下のリストに置いておく)' },
   ]);
   if (how === 'stop') {
     await placeStop(p, c);
@@ -2411,7 +2405,7 @@ async function placeCand(p, c) {
     p.stops[+v].spots.push(c.id);
     commit();
     toast(`「${c.name}」を ${nameOf(+v)} に入れました`);
-  } else if (!isPlaced(p, c.id)) toast(`「${c.name}」は「まだ入れていない場所」に置きました`);
+  }
 }
 
 async function editLeg(p, i) {
@@ -2536,31 +2530,11 @@ function setupSortables() {
     filter: 'button, select, input, a', preventOnFilter: false,
   };
   const after = fn => setTimeout(() => { fn(); commit(); }, 0); // Sortableの処理が終わってから描き直す
-  const tl = $('#view .tl'), tray = $('#view .tray .list'), spots = $('#view .spots');
+  const tl = $('#view .tl'), spots = $('#view .spots');
 
   if (tl) sortables.push(Sortable.create(tl, {
-    ...base, group: { name: 'plan', pull: true, put: true }, draggable: '.tl-item',
+    ...base, draggable: '.tl-item',
     onUpdate: e => after(() => reorderStop(p, e.oldDraggableIndex, e.newDraggableIndex)),
-    onAdd: e => { // 「まだ入れていない場所」→ 旅程
-      const c = candById(e.item.dataset.cand);
-      let k = 0; // 落とした位置より前にある経由地の数 = 差し込む位置
-      for (let el = e.item.previousElementSibling; el; el = el.previousElementSibling) if (el.classList.contains('tl-item')) k++;
-      if (c) after(() => { insertStop(p, c, k); toast(`「${c.name}」を旅程に入れました`); });
-    },
-  }));
-  if (tray) sortables.push(Sortable.create(tray, {
-    ...base, group: { name: 'plan', pull: true, put: true }, sort: false, draggable: '.item',
-    onAdd: e => { // 旅程 → 「まだ入れていない場所」(旅程から外す)
-      const k = p.stops.findIndex(s => s.id === e.item.dataset.stop);
-      if (k < 0) return;
-      after(() => {
-        const name = stopPlace(p.stops[k])?.name || '';
-        clearFlightsAround(p, [k, k + 1]);
-        p.stops.splice(k, 1);
-        if (p.stops[k]) p.stops[k].leg.fromCodes = null;
-        toast(`「${name}」を旅程から外しました`);
-      });
-    },
   }));
   if (spots) {
     const s = p.stops[ui.stop];
@@ -2625,7 +2599,7 @@ async function planMenu(p) {
     { v: 'rename', label: '名前を変更' },
     { v: 'dup', label: 'この案を複製して別案を作る' },
     { v: 'new', label: '空の新しい案を作る' },
-    ...(p.stops.length ? [{ v: 'clear', label: '旅程を空にする(場所は「まだ入れていない場所」に戻る)', danger: true }] : []),
+    ...(p.stops.length ? [{ v: 'clear', label: '旅程を空にする(場所の登録は残る)', danger: true }] : []),
     ...(data.plans.length > 1 ? [{ v: 'del', label: 'この案を削除', danger: true }] : []),
   ]);
   if (v === 'clear') {
@@ -2737,18 +2711,12 @@ $('#view').addEventListener('click', e => {
   const s = p.stops[ui.stop];
   const i = +t.dataset.i, j = +t.dataset.j;
   switch (t.dataset.act) {
-    case 'addCand': { // 場所を選ぶ → 旅程のどこに入れるか(またはあとで決めるか)を選ぶ
-      const go = c => { $('#picker').close(); commit(); placeCand(p, c); return c; };
-      openPicker({ title: '場所を追加', multi: true, cands: true, plan: p, onPick: r => go(ensureCand(r)), onPickCand: go });
+    case 'addCand': { // 場所を選ぶと、すぐ旅程に入る
+      const go = c => { $('#picker').close(); addNow(p, c); return c; };
+      openPicker({ title: '旅程に場所を追加', multi: true, cands: true, plan: p, onPick: r => go(ensureCand(r)), onPickCand: go });
       break;
     }
-    case 'place': placeCand(p, candById(t.dataset.id)); break;
     case 'editCand': editCand(candById(t.dataset.id)); break;
-    case 'focus': {
-      const c = candById(t.dataset.id);
-      if (map && c) { map.panTo({ lat: c.lat, lng: c.lng }); map.setZoom(Math.max(map.getZoom(), 12)); }
-      break;
-    }
     case 'openStop': ui.stop = i; saveUi(); render(true); $('.panel').scrollTop = 0; break;
     case 'back': ui.stop = -1; saveUi(); render(true); break;
     case 'editLeg': editLeg(p, i); break;
