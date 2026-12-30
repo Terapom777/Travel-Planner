@@ -21,7 +21,7 @@ function storeSafe(k, v) {
   setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
 }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-i'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-j'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -386,6 +386,7 @@ const HOTEL_SORTS = { price: '安い順', rating: '評価が高い順', reviews:
 const HOTEL_SERVER_SORT = { price: 3, rating: 8, reviews: 13 };
 
 function openHotelSearch(p, i) {
+  dateCtx = { p, i };
   const dlg = $('#flightDlg');
   const s = p.stops[i], pl = stopPlace(s), n = nightsOf(p, i);
   const cin0 = (i > 0 && s.leg.date) || '';
@@ -552,6 +553,7 @@ const STOPS_OPTS = [['0', '指定なし'], ['1', '直行のみ'], ['2', '乗り�
 const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
 
 function openOptimizer(p) {
+  dateCtx = { p, i: 1 };
   const dlg = $('#flightDlg');
   const last = p.stops.length - 1;
   const flights = p.stops.map((s, k) => k).filter(k => k > 0 && p.stops[k].leg.mode === 'flight');
@@ -1641,6 +1643,7 @@ function unbundle(p, L) {
 }
 
 function openFlightSearch(p, i) {
+  dateCtx = { p, i };
   const dlg = $('#flightDlg');
   const s = p.stops[i], L = s.leg;
   const a = stopPlace(p.stops[i - 1]), b = stopPlace(s);
@@ -2369,6 +2372,7 @@ function addNow(p, c) {
 }
 
 async function editLeg(p, i) {
+  dateCtx = { p, i };
   const L = p.stops[i].leg;
   const a = stopPlace(p.stops[i - 1]), b = stopPlace(p.stops[i]);
   const v = await formDialog(`${a?.name || ''} → ${b?.name || ''}`, [
@@ -2449,6 +2453,7 @@ async function toggleStay(p, i, on) {
 }
 
 async function editLodging(p, s) {
+  dateCtx = { p, i: p.stops.indexOf(s) };
   const i = p.stops.indexOf(s), isNew = !s.lodging, auto = { cin: (i > 0 && s.leg.date) || '', cout: p.stops[i + 1]?.leg.date || '' };
   if (!isNew) Object.assign(auto, stayDates(p, i));
   if (auto.cout <= auto.cin) auto.cout = '';
@@ -2766,6 +2771,33 @@ $('#view').addEventListener('change', e => {
   commit();
 });
 $('#view').addEventListener('focusout', () => { if (renderDeferred) setTimeout(() => { if (renderDeferred) render(); }, 0); });
+
+/* ---------- 日付の欄 ----------
+ * 空の日付欄は、ブラウザの標準だと今日から開く。押したときに旅行の日付を入れて、その近くから選べるようにする */
+let dateCtx = null; // いま日付を入れている場所 { p, i }
+function nearTripDate() {
+  const { p, i } = dateCtx || { p: curPlan(), i: 1 };
+  for (let k = Math.min(i, p.stops.length - 1); k >= 0; k--) { // 前の場所の、いちばん近い日付
+    const s = p.stops[k], x = (k < i && s.lodging?.cout) || (k > 0 && s.leg.date);
+    if (x) return x;
+  }
+  for (let k = i + 1; k < p.stops.length; k++) if (p.stops[k].leg.date) return p.stops[k].leg.date;
+  return settings.lastDate || '';
+}
+document.addEventListener('mousedown', e => {
+  const el = e.target;
+  if (el.tagName !== 'INPUT' || el.type !== 'date') return;
+  const from = el.name === 'cout' ? el.form?.elements.cin?.value : el.name === 'end' ? el.form?.elements.start?.value : '';
+  if (el.value && !(from && el.value <= from)) return; // 入力済みの日付はそのまま
+  const v = from ? addDaysISO(from, 1) : nearTripDate();
+  if (!v) return;
+  el.value = v;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}, true);
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.type === 'date' && el.value >= '2020' && el.value.length === 10) { settings.lastDate = el.value; saveSettings(); }
+}, true);
 
 /* ---------- 起動 ---------- */
 async function start() {
