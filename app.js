@@ -21,7 +21,7 @@ function storeSafe(k, v) {
   setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
 }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-f'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-g'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -1168,16 +1168,15 @@ function viewTimeline(p) {
     </div>
     ${p.stops.some((x, k) => k > 0 && x.leg.mode === 'flight') ? '<button class="add-btn opt-btn" data-act="optimize">📅 いちばん安い日程を探す</button>' : ''}
     <h3 class="sec">旅程</h3>
-    ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・下の「まだ入れていない場所」へドラッグで外せます</p>' : '<p class="empty">行きたい場所を追加して、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も経由地として入れてください。</p>'}
+    ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・下の「まだ入れていない場所」へドラッグで外せます</p>' : '<p class="empty">「＋ 場所を追加」から、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も入れてください。</p>'}
     <ol class="tl">${items}</ol>
-    <button class="add-btn" data-act="addStop">＋ 経由地を旅程に追加</button>
+    <button class="add-btn" data-act="addCand">＋ 場所を追加</button>
     ${rentalSection(p)}
     <div class="tray">
       <h3 class="sec">まだ入れていない場所 <span class="count">${tray.length}</span></h3>
       ${tray.length ? '<p class="drag-hint">「入れる」か、上の旅程の好きな位置へドラッグ</p>' : ''}
       <ul class="list">${tray.map(trayItem).join('')}</ul>
-      ${tray.length ? '' : '<p class="sub">ここに行きたい場所をストックして、「入れる」で旅程に配置します。</p>'}
-      <button class="add-btn" data-act="addCand">＋ 行きたい場所を追加(検索)</button>
+      ${tray.length ? '' : '<p class="sub">「＋ 場所を追加」で「あとで決める」を選んだ場所が、ここに並びます。</p>'}
       <p class="sub">地図のお店・観光地アイコンや、好きな地点をタップしても追加できます</p>
     </div>
     <h3 class="sec">食費・その他(1日あたり)</h3>
@@ -1494,15 +1493,11 @@ function renderPickerCands() {
 }
 function renderPickerResults() {
   const added = pickerCtx?.addedPid || new Set();
-  const label = r => {
-    const p = pickerCtx?.placeIn, c = p && r.pid && data.candidates.find(x => x.pid === r.pid);
-    if (c) return isPlaced(p, c.id) ? 'もう一度入れる' : '旅程に入れる';
-    return added.has(r.pid) ? '✓ 追加' : pickerCtx?.multi ? '追加' : '選ぶ';
-  };
+  const label = r => (added.has(r.pid) ? '✓ 追加' : pickerCtx?.multi ? '追加' : '選ぶ');
   $('#pickerResults').innerHTML = pickerResults.length
     ? pickerResults.map((r, i) => `<li>
         <div class="info"><div class="name">${esc(r.name)}</div><div class="meta">${esc([PRICE[r.price], r.rating ? '★' + r.rating : '', r.addr].filter(Boolean).join(' · '))}</div></div>
-        <button class="pick-btn ${added.has(r.pid) && !pickerCtx?.placeIn ? 'done' : ''}" data-res="${i}">${label(r)}</button></li>`).join('')
+        <button class="pick-btn ${added.has(r.pid) ? 'done' : ''}" data-res="${i}">${label(r)}</button></li>`).join('')
     : '<li class="meta">見つかりませんでした</li>';
 }
 
@@ -1530,9 +1525,6 @@ $('#picker').addEventListener('click', e => {
   if (rb) {
     const r = pickerResults[+rb.dataset.res];
     if (!ctx.multi) { ctx.picked = r; $('#picker').close(); return; }
-    // 登録済みの場所は、追加しても何も変わらないので、そのまま旅程に入れる画面へ進む
-    const known = ctx.placeIn && r.pid && data.candidates.find(x => x.pid === r.pid);
-    if (known) { $('#picker').close(); placeCand(ctx.placeIn, known); return; }
     (ctx.addedPid ||= new Set()).add(r.pid);
     const c = ctx.onPick(r);
     if (c && ctx.cands) (ctx.added ||= new Set()).add(c.id);
@@ -2403,9 +2395,9 @@ async function placeCand(p, c) {
   const nameOf = i => stopPlace(p.stops[i])?.name || '';
   const how = await actionSheet([
     { title: `「${c.name}」をどう入れますか?` },
-    { v: 'stop', label: '📍 経由地として旅程に入れる(移動の区切り・泊まる所など)' },
-    ...(p.stops.length ? [{ v: 'spot', label: '🎯 どこかの経由地で立ち寄る(街の中で回る)' }] : []),
-    { v: 'later', label: 'あとで決める' },
+    { v: 'stop', label: '📍 旅程の順番に入れる(次に移動する町・空港・泊まる所)' },
+    ...(p.stops.length ? [{ v: 'spot', label: '🎯 旅程にある町で立ち寄る(観光地・お店など)' }] : []),
+    { v: 'later', label: '🕒 あとで決める(下のリストに置いておく)' },
   ]);
   if (how === 'stop') {
     await placeStop(p, c);
@@ -2419,7 +2411,7 @@ async function placeCand(p, c) {
     p.stops[+v].spots.push(c.id);
     commit();
     toast(`「${c.name}」を ${nameOf(+v)} に入れました`);
-  }
+  } else if (!isPlaced(p, c.id)) toast(`「${c.name}」は「まだ入れていない場所」に置きました`);
 }
 
 async function editLeg(p, i) {
@@ -2745,19 +2737,16 @@ $('#view').addEventListener('click', e => {
   const s = p.stops[ui.stop];
   const i = +t.dataset.i, j = +t.dataset.j;
   switch (t.dataset.act) {
-    case 'addCand':
-      openPicker({ title: '行きたい場所を追加', multi: true, placeIn: p, onPick: r => { const c = ensureCand(r); render(true); return c; } });
+    case 'addCand': { // 場所を選ぶ → 旅程のどこに入れるか(またはあとで決めるか)を選ぶ
+      const go = c => { $('#picker').close(); commit(); placeCand(p, c); return c; };
+      openPicker({ title: '場所を追加', multi: true, cands: true, plan: p, onPick: r => go(ensureCand(r)), onPickCand: go });
       break;
+    }
     case 'place': placeCand(p, candById(t.dataset.id)); break;
     case 'editCand': editCand(candById(t.dataset.id)); break;
     case 'focus': {
       const c = candById(t.dataset.id);
       if (map && c) { map.panTo({ lat: c.lat, lng: c.lng }); map.setZoom(Math.max(map.getZoom(), 12)); }
-      break;
-    }
-    case 'addStop': {
-      const go = c => { $('#picker').close(); placeStop(p, c); return c; };
-      openPicker({ title: '経由地を旅程に追加', multi: true, cands: true, plan: p, onPick: r => go(ensureCand(r)), onPickCand: go });
       break;
     }
     case 'openStop': ui.stop = i; saveUi(); render(true); $('.panel').scrollTop = 0; break;
