@@ -11,7 +11,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-a'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-b'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -524,6 +524,7 @@ function openHotelSearch(p, i) {
       cost: h.night ?? 0, cur: 'JPY', note,
       hotel: { link: h.link, img: h.img, rating: h.rating, reviews: h.reviews, cls: h.cls, total: h.total, cin: st.params.check_in_date, cout: st.params.check_out_date },
     };
+    setLodgingDates(p, i, st.params.check_in_date, st.params.check_out_date);
     dlg.close(); commit(); toast('宿を設定しました');
   };
   dlg.showModal();
@@ -810,6 +811,7 @@ function openOptimizer(p) {
       }
     }
     mid.forEach((k, j) => (p.stops[k].nights = r.nights[j]));
+    p.stops.forEach(s => { if (s.lodging) s.lodging.cin = s.lodging.cout = ''; }); // 新しい日程に合わせる
     dlg.close(); commit();
     toast('日程を反映しました。各区間の「便を探す」で実際の便を選べます', 5000);
   };
@@ -900,6 +902,26 @@ function nightsOf(p, i) {
   if (a != null && b != null && b >= a) return { n: b - a, auto: true };
   return { n: num(p.stops[i].nights), auto: false };
 }
+/* 宿の日付: 前後の移動日から決まる日付と、手で入れた日付(あれば優先) */
+function stayDates(p, i) {
+  const cin = (i > 0 && p.stops[i].leg.date) || '', n = nightsOf(p, i).n;
+  return { cin, cout: p.stops[i + 1]?.leg.date || (cin && n ? addDaysISO(cin, n) : '') };
+}
+function lodgingNights(p, i) {
+  const l = p.stops[i].lodging;
+  return l?.cin && l.cout > l.cin ? dayDiff(l.cin, l.cout) : nightsOf(p, i).n;
+}
+/* 宿の日付を設定する。移動日が未定ならその日付で埋める(決まっている移動日は変えない) */
+function setLodgingDates(p, i, cin, cout) {
+  const s = p.stops[i], next = p.stops[i + 1];
+  if (cin && cout) {
+    if (i > 0 && !s.leg.date) s.leg.date = cin;
+    if (next && !next.leg.date) next.leg.date = cout;
+  }
+  const auto = stayDates(p, i);
+  const own = cin && cout && (cin !== auto.cin || cout !== auto.cout);
+  s.lodging.cin = own ? cin : ''; s.lodging.cout = own ? cout : '';
+}
 function tripDays(p) {
   const ds = p.stops.slice(1).map(s => dayNum(s.leg.date)).filter(x => x != null);
   if (ds.length >= 2) return Math.max(...ds) - Math.min(...ds) + 1;
@@ -933,7 +955,7 @@ function legCost(p, i) {
 }
 function stopCost(p, i) {
   const c = zeroCost(), s = p.stops[i];
-  if (s.lodging) c.lodging += toJPY(num(s.lodging.cost), s.lodging.cur) * nightsOf(p, i).n;
+  if (s.lodging) c.lodging += toJPY(num(s.lodging.cost), s.lodging.cur) * lodgingNights(p, i);
   const spots = spotsOf(s);
   spots.forEach(x => (c.sight += toJPY(num(x.cost), x.cur || 'USD')));
   for (let j = 1; j < spots.length; j++) {
@@ -1161,7 +1183,7 @@ function viewStop(p, i) {
   const lodging = s.lodging
     ? `<ul class="list"><li class="item" data-act="editLodging">${s.lodging.hotel?.img ? `<img class="ht-img sm" src="${esc(s.lodging.hotel.img)}" alt="" width="40" height="40" loading="lazy">` : '<span class="kind">🛏</span>'}
         <div class="info"><div class="name">${esc(s.lodging.place?.name || '宿(場所未設定)')}</div>
-        <div class="meta">${esc([fmtMoney(num(s.lodging.cost), s.lodging.cur) + ' / 泊 × ' + n.n + '泊', s.lodging.note].filter(Boolean).join(' · '))}</div></div>
+        <div class="meta">${esc([fmtMoney(num(s.lodging.cost), s.lodging.cur) + ' / 泊 × ' + lodgingNights(p, i) + '泊', s.lodging.cin ? `${fmtDate(s.lodging.cin)}〜${fmtDate(s.lodging.cout)}(移動日と違う日付)` : '', s.lodging.note].filter(Boolean).join(' · '))}</div></div>
         <span class="chev">›</span></li></ul>
         <div class="btn-row"><button class="add-btn ghost" data-act="findHotel">🔍 別のホテルを探す</button>${s.lodging.hotel?.link ? `<a class="add-btn ghost" href="${esc(s.lodging.hotel.link)}" target="_blank" rel="noopener">ホテルのサイト ↗</a>` : ''}</div>`
     : `<div class="btn-row"><button class="add-btn" data-act="findHotel">🔍 ホテルを探す</button><button class="add-btn ghost" data-act="editLodging">＋ 手入力で設定</button>
@@ -2393,14 +2415,25 @@ async function editRental(p, r) {
 }
 
 async function editLodging(p, s) {
-  const l = s.lodging || { place: null, cost: 0, cur: 'USD', note: '' };
-  const v = await formDialog('宿', [
+  const i = p.stops.indexOf(s), auto = stayDates(p, i);
+  let l = { place: null, cost: 0, cur: 'USD', note: '', ...s.lodging };
+  l.cin ||= auto.cin; l.cout ||= auto.cout;
+  let v;
+  for (;;) {
+  v = await formDialog('宿', [
     { name: 'place', type: 'place', label: 'ホテル・宿', value: l.place },
+    { name: 'cin', type: 'date', label: 'チェックイン', value: l.cin },
+    { name: 'cout', type: 'date', label: 'チェックアウト', value: l.cout },
     { name: 'cost', curName: 'cur', type: 'money', label: '1泊の料金(税・リゾートフィー込み)', value: l.cost, cur: l.cur },
     { name: 'note', label: 'メモ', value: l.note },
   ], { deletable: !!s.lodging });
   if (!v) return;
-  s.lodging = v._delete ? null : v;
+  if (v._delete || (!v.cin && !v.cout) || (v.cin && v.cout > v.cin)) break;
+  alert(v.cin && v.cout ? 'チェックアウトは、チェックインより後の日にしてください' : 'チェックインとチェックアウトの両方を入れてください');
+  l = v; // 入力した内容を残して開き直す
+  }
+  if (v._delete) s.lodging = null;
+  else { s.lodging = { ...(s.lodging?.hotel && v.place?.name === s.lodging.place?.name ? { hotel: s.lodging.hotel } : {}), ...v }; setLodgingDates(p, i, v.cin, v.cout); }
   commit();
 }
 
@@ -2686,7 +2719,7 @@ $('#view').addEventListener('click', e => {
     case 'addRental': editRental(p); break;
     case 'editRental': editRental(p, rentalsOf(p).find(r => r.id === t.dataset.id)); break;
     case 'findHotel': openHotelSearch(p, ui.stop); break;
-    case 'copyLodging': s.lodging = clone(p.stops[ui.stop - 1].lodging); commit(); break;
+    case 'copyLodging': s.lodging = { ...clone(p.stops[ui.stop - 1].lodging), cin: '', cout: '' }; commit(); break;
     case 'addSpot':
       openPicker({
         title: `${stopPlace(s)?.name || ''} で立ち寄る場所`, multi: true, cands: true, plan: p,
