@@ -9,9 +9,19 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
 const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
-const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+/* 旅程や設定は必ず保存する。いっぱいなら、取り直せる検索結果・ルートの控えを消して空ける */
+function storeSafe(k, v) {
+  if (store(k, v)) return;
+  for (const [ck, cache] of [[K.flights, flightCache], [K.routes, routeCache]]) {
+    localStorage.removeItem(ck);
+    for (const x in cache) delete cache[x];
+    if (store(k, v)) return;
+  }
+  setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
+}
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-b'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-c'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -87,8 +97,8 @@ const ui = Object.assign({ tab: 'plan', planId: null, stop: -1 }, load(K.ui, {})
 if (typeof ui.stop !== 'number') ui.stop = -1;
 if (ui.tab !== 'compare') ui.tab = 'plan';
 
-const saveData = () => store(K.data, data);
-const saveSettings = () => store(K.settings, settings);
+const saveData = () => storeSafe(K.data, data);
+const saveSettings = () => storeSafe(K.settings, settings);
 const saveUi = () => store(K.ui, ui);
 
 function curPlan() {
@@ -853,6 +863,10 @@ async function serpApi(params, slim = x => x) {
   j = slim(j);
   for (const k in flightCache) if (Date.now() - flightCache[k].t > 6 * 3600e3) delete flightCache[k];
   flightCache[key] = { t: Date.now(), j };
+  // 控えは約150万文字まで。古いものから消す
+  const olds = Object.keys(flightCache).sort((a, b) => flightCache[a].t - flightCache[b].t);
+  let size = JSON.stringify(flightCache).length;
+  while (size > 1.5e6 && olds.length > 1) { const x = olds.shift(); size -= JSON.stringify(flightCache[x]).length; delete flightCache[x]; }
   store(K.flights, flightCache);
   return j;
 }
@@ -1141,6 +1155,7 @@ function viewTimeline(p) {
     <h3 class="sec">旅程</h3>
     ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・下の「まだ入れていない場所」へドラッグで外せます</p>' : '<p class="empty">行きたい場所を追加して、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も経由地として入れてください。</p>'}
     <ol class="tl">${items}</ol>
+    <button class="add-btn" data-act="addStop">＋ 経由地を旅程に追加</button>
     ${rentalSection(p)}
     <div class="tray">
       <h3 class="sec">まだ入れていない場所 <span class="count">${tray.length}</span></h3>
@@ -2303,7 +2318,7 @@ function insertStop(p, c, k = p.stops.length) {
     clearFlightsAround(p, [k + 1]);
     next.leg.fromCodes = null;
     // まだ何も決めていない区間なら、距離から移動手段を選び直す(例: 成田→ABQ の間に PHX → PHX→ABQ は車)
-    if (untouched) {
+    if (untouched && stopPlace(next)) {
       const nm = kmBetween(c, stopPlace(next)) < 700 ? 'drive' : 'flight';
       if (nm !== next.leg.mode) Object.assign(next.leg, { mode: nm, cur: nm === 'flight' ? 'JPY' : 'USD' });
     }
@@ -2329,6 +2344,25 @@ function nearestStop(p, c) {
   return best;
 }
 
+/* 経由地として入れる位置を選んで、旅程に入れる */
+async function placeStop(p, c) {
+  const nameOf = i => stopPlace(p.stops[i])?.name || '(削除された場所)';
+  if (!p.stops.length) { insertStop(p, c, 0); commit(); return; }
+  const rec = bestInsert(p, c);
+  const opts = [];
+  for (let k = 0; k <= p.stops.length; k++) {
+    const label = k === 0 ? `最初(${nameOf(0)}の前)`
+      : k === p.stops.length ? `最後(${nameOf(k - 1)}の後)`
+      : `${nameOf(k - 1)} と ${nameOf(k)} の間`;
+    opts.push({ v: String(k), label: label + (k === rec ? '(おすすめ)' : ''), rec: k === rec });
+  }
+  const v = await actionSheet([{ title: `「${c.name}」をどこに入れますか?` }, ...opts]);
+  if (v === '') return;
+  insertStop(p, c, +v);
+  commit();
+  toast(`「${c.name}」を旅程に入れました`);
+}
+
 /* 行きたい場所を旅程に配置する(経由地として / どこかの経由地で立ち寄り) */
 async function placeCand(p, c) {
   const nameOf = i => stopPlace(p.stops[i])?.name || '';
@@ -2339,20 +2373,7 @@ async function placeCand(p, c) {
     { v: 'later', label: 'あとで決める' },
   ]);
   if (how === 'stop') {
-    if (!p.stops.length) { insertStop(p, c, 0); commit(); return; }
-    const rec = bestInsert(p, c);
-    const opts = [];
-    for (let k = 0; k <= p.stops.length; k++) {
-      const label = k === 0 ? `最初(${nameOf(0)}の前)`
-        : k === p.stops.length ? `最後(${nameOf(k - 1)}の後)`
-        : `${nameOf(k - 1)} と ${nameOf(k)} の間`;
-      opts.push({ v: String(k), label: label + (k === rec ? '(おすすめ)' : ''), rec: k === rec });
-    }
-    const v = await actionSheet([{ title: 'どこに入れますか?' }, ...opts]);
-    if (v === '') return;
-    insertStop(p, c, +v);
-    commit();
-    toast(`「${c.name}」を旅程に入れました`);
+    await placeStop(p, c);
   } else if (how === 'spot') {
     const rec = nearestStop(p, c);
     const v = await actionSheet([
@@ -2699,13 +2720,11 @@ $('#view').addEventListener('click', e => {
       if (map && c) { map.panTo({ lat: c.lat, lng: c.lng }); map.setZoom(Math.max(map.getZoom(), 12)); }
       break;
     }
-    case 'addStop':
-      openPicker({
-        title: '経由地を最後に追加', multi: true, cands: true, plan: p,
-        onPick: r => { const c = ensureCand(r); addStopToPlan(p, c); commit(); return c; },
-        onPickCand: c => { addStopToPlan(p, c); commit(); },
-      });
+    case 'addStop': {
+      const go = c => { $('#picker').close(); placeStop(p, c); return c; };
+      openPicker({ title: '経由地を旅程に追加', multi: true, cands: true, plan: p, onPick: r => go(ensureCand(r)), onPickCand: go });
       break;
+    }
     case 'openStop': ui.stop = i; saveUi(); render(true); $('.panel').scrollTop = 0; break;
     case 'back': ui.stop = -1; saveUi(); render(true); break;
     case 'editLeg': editLeg(p, i); break;
