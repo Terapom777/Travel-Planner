@@ -21,7 +21,7 @@ function storeSafe(k, v) {
   setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
 }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-j'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-k'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -430,6 +430,7 @@ function openHotelSearch(p, i) {
   const syncLink = () => ($('#ghLink', dlg).href = ghUrl());
   form.addEventListener('input', syncLink); syncLink();
 
+  const hotelTotal = h => h.total ?? (h.night != null ? h.night * Math.max(1, st.nights) : null);
   const distKm = h => (pl && h.lat != null ? kmBetween(pl, { lat: h.lat, lng: h.lng }) : null);
   const render = () => {
     let list = st.list.slice();
@@ -460,12 +461,12 @@ function openHotelSearch(p, i) {
               ${h.amenities.length ? `<div class="itin-ext">${h.amenities.slice(0, 4).map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
             </div>
             ${h.night != null
-              ? `<button type="button" class="rule-pick ${h.night === lo ? 'lowest' : ''}" data-hpick="${k}">${fmtJPY(h.night)}<small>/泊 · これにする</small></button>`
+              ? `<button type="button" class="rule-pick ${h.night === lo ? 'lowest' : ''}" data-hpick="${k}">${fmtJPY(hotelTotal(h))}<small>${st.nights}泊の合計 · これにする</small></button>`
               : `<button type="button" class="chip-btn" data-hpick="${k}">価格不明 · これにする</button>`}
           </div>
           <details class="itin-box"><summary>詳細</summary>
             <div class="ht-detail">
-              ${h.total != null && st.nights ? `<div>合計 <b>${fmtJPY(h.total)}</b>(${st.nights}泊)${h.nightNoTax != null && h.nightNoTax !== h.night ? ` · 税・手数料抜きは1泊 ${fmtJPY(h.nightNoTax)}` : ''}</div>` : ''}
+              ${h.total != null && st.nights ? `<div>合計 <b>${fmtJPY(h.total)}</b>(${st.nights}泊) · 1泊あたり ${fmtJPY(h.night ?? h.total / st.nights)}${h.nightNoTax != null && h.nightNoTax !== h.night ? ` · 税・手数料抜きは1泊 ${fmtJPY(h.nightNoTax)}` : ''}</div>` : ''}
               ${h.checkIn || h.checkOut ? `<div class="sub">チェックイン ${esc(h.checkIn || '—')} / チェックアウト ${esc(h.checkOut || '—')}</div>` : ''}
               ${h.prices.length ? `<div class="ht-prices">${h.prices.map(x => `<span>${esc(x.source)} <b>${fmtJPY(x.night)}</b></span>`).join('')}</div>` : ''}
               ${h.amenities.length > 4 ? `<div class="itin-ext">${h.amenities.slice(4).map(a => `<span>${esc(a)}</span>`).join('')}</div>` : ''}
@@ -487,7 +488,7 @@ function openHotelSearch(p, i) {
       const hidden = st.list.length;
       render();
       const shown = $('#htResults', dlg).querySelectorAll('.ht-item').length;
-      status(shown ? `${shown}件${hidden > shown ? `(条件に合わない${hidden - shown}件を除外)` : ''} · 価格は1泊・税込みの目安` : '条件に合うホテルが見つかりませんでした。条件やキーワードを変えてみてください。');
+      status(shown ? `${shown}件${hidden > shown ? `(条件に合わない${hidden - shown}件を除外)` : ''} · 価格は全泊の合計・税込みの目安` : '条件に合うホテルが見つかりませんでした。条件やキーワードを変えてみてください。');
     } catch (err) {
       status('検索できませんでした: ' + err.message);
     }
@@ -532,7 +533,7 @@ function openHotelSearch(p, i) {
     const note = [h.cls ? `${h.cls}つ星` : '', h.rating ? `評価${h.rating}` : ''].filter(Boolean).join('・');
     dlg.close();
     placeHotel(p, i, { name: h.name, lat: h.lat, lng: h.lng }, {
-      cost: h.night ?? 0, cur: 'JPY', note,
+      cost: hotelTotal(h) ?? 0, cur: 'JPY', sum: true, note,
       hotel: { link: h.link, img: h.img, rating: h.rating, reviews: h.reviews, cls: h.cls, total: h.total, cin: st.params.check_in_date, cout: st.params.check_out_date },
     }, st.params.check_in_date, st.params.check_out_date);
   };
@@ -687,7 +688,7 @@ function openOptimizer(p) {
 
     // 2. すべての組み合わせ
     const dailyJPY = toJPY(num(p.daily?.amount), p.daily?.cur || 'USD');
-    const lodgeJPY = mid.map(k => (p.stops[k].lodging ? toJPY(num(p.stops[k].lodging.cost), p.stops[k].lodging.cur) : cfg.lodge));
+    const lodgeJPY = mid.map(k => (p.stops[k].lodging ? toJPY(lodgingTotal(p, k), p.stops[k].lodging.cur) / (nightsOf(p, k).n || 1) : cfg.lodge));
     const results = [];
     let tried = 0;
     const ns = new Array(mid.length).fill(0);
@@ -803,6 +804,13 @@ function openOptimizer(p) {
     const r = st.results[+b.dataset.opuse], cfg = st.cfg;
     // 日付が変わる飛行機の区間は、選んでいた便を外して、カレンダーの価格を目安として入れる
     const changed = k => p.stops[k].leg.mode === 'flight' && (p.stops[k].leg.date !== r.dates[k] || !p.stops[k].leg.flight);
+    // 泊数が変わる宿は、合計を泊数に合わせた目安にする
+    mid.forEach((k, j) => {
+      const l = p.stops[k].lodging, was = nightsOf(p, k).n;
+      if (!l) return;
+      fixLodgingTotal(p, k);
+      if (was && was !== r.nights[j]) l.cost = Math.round(l.cost / was * r.nights[j] * 100) / 100;
+    });
     for (let k = 1; k <= last; k++) if (changed(k)) unbundle(p, p.stops[k].leg);
     for (let k = 1; k <= last; k++) {
       const L = p.stops[k].leg, d = r.dates[k];
@@ -823,7 +831,7 @@ function openOptimizer(p) {
     mid.forEach((k, j) => Object.assign(p.stops[k], { nights: r.nights[j], nightsManual: true }));
     p.stops.forEach(s => { if (s.lodging) s.lodging.cin = s.lodging.cout = ''; }); // 新しい日程に合わせる
     dlg.close(); commit();
-    toast('日程を反映しました。各区間の「便を探す」で実際の便を選べます', 5000);
+    toast('日程を反映しました。便は各区間の「便を探す」で選べます。泊数が変わった宿の料金は目安なので、確認してください', 5000);
   };
   dlg.showModal();
 }
@@ -932,7 +940,16 @@ function stayDates(p, i) {
   const cin = (i > 0 && p.stops[i].leg.date) || '', n = nightsOf(p, i).n;
   return { cin, cout: (!p.stops[i].nightsManual && p.stops[i + 1]?.leg.date) || (cin && n ? addDaysISO(cin, n) : '') };
 }
-const lodgingNights = (p, i) => nightsOf(p, i).n;
+/* 宿の料金は全泊分の合計(sum: true)。以前の版で入れた1泊の料金は、泊数をかけて合計にする */
+function lodgingTotal(p, i) {
+  const l = p.stops[i].lodging;
+  if (!l) return 0;
+  return l.sum ? num(l.cost) : Math.round(num(l.cost) * (nightsOf(p, i).n || 1) * 100) / 100;
+}
+function fixLodgingTotal(p, i) {
+  const l = p.stops[i].lodging;
+  if (l && !l.sum) { l.cost = lodgingTotal(p, i); l.sum = true; }
+}
 /* 宿の日付を設定する。移動日が未定ならその日付で埋める(決まっている移動日は変えない) */
 function setLodgingDates(p, i, cin, cout) {
   const s = p.stops[i], next = p.stops[i + 1];
@@ -981,7 +998,7 @@ function legCost(p, i) {
 }
 function stopCost(p, i) {
   const c = zeroCost(), s = p.stops[i];
-  if (s.lodging) c.lodging += toJPY(num(s.lodging.cost), s.lodging.cur) * lodgingNights(p, i);
+  if (s.lodging) c.lodging += toJPY(lodgingTotal(p, i), s.lodging.cur);
   const spots = spotsOf(s);
   spots.forEach(x => (c.sight += toJPY(num(x.cost), x.cur || 'USD')));
   for (let j = 1; j < spots.length; j++) {
@@ -1103,7 +1120,7 @@ function stopCard(p, i) {
     : !n.n ? fmtDate(arr) // 泊まらない経由地は着く日だけ
     : n.manual && arr ? `${fmtDate(arr)}〜${fmtDate(addDaysISO(arr, n.n))}`
     : arr && dep && arr !== dep ? `${fmtDate(arr)}〜${fmtDate(dep)}` : arr ? fmtDate(arr) : dep ? `〜${fmtDate(dep)}` : '';
-  const meta = [range, n.n ? `${n.n}泊` : '', s.lodging ? `🛏 ${s.lodging.place?.name ? s.lodging.place.name + ' ' : ''}${num(s.lodging.cost) ? fmtMoney(num(s.lodging.cost), s.lodging.cur) + '/泊' : '料金未入力'}` : '', s.spots.length ? `スポット${s.spots.length}` : ''].filter(Boolean);
+  const meta = [range, n.n ? `${n.n}泊` : '', s.lodging ? `🛏 ${s.lodging.place?.name ? s.lodging.place.name + ' ' : ''}${num(s.lodging.cost) ? '合計' + fmtMoney(lodgingTotal(p, i), s.lodging.cur) : '料金未入力'}` : '', s.spots.length ? `スポット${s.spots.length}` : ''].filter(Boolean);
   return `<div class="tl-stop" data-act="openStop" data-i="${i}">
     <span class="num stop" ${s.lodging ? `style="background:${COL.lodge}"` : ''}>${i + 1}</span>
     <div class="info"><div class="name">${esc(c?.name || '(削除された場所)')}</div><div class="meta">${esc(meta.join(' · '))}</div></div>
@@ -1204,7 +1221,7 @@ function viewStop(p, i) {
   const lodging = `
     <label class="f check"><input type="checkbox" data-field="stay" data-i="${i}" ${l ? 'checked' : ''}><span>🛏 ここに泊まる(ホテル)</span></label>
     ${l ? `<ul class="list"><li class="item" data-act="editLodging">${l.hotel?.img ? `<img class="ht-img sm" src="${esc(l.hotel.img)}" alt="" width="40" height="40" loading="lazy">` : '<span class="kind">🛏</span>'}
-        <div class="info"><div class="name">${esc(`${l.place?.name ? l.place.name + ' · ' : ''}${fmtMoney(num(l.cost), l.cur)} / 泊 × ${n.n}泊`)}</div>
+        <div class="info"><div class="name">${esc(`${l.place?.name ? l.place.name + ' · ' : ''}合計 ${fmtMoney(lodgingTotal(p, i), l.cur)} · ${n.n}泊`)}</div>
         <div class="meta">${esc([l.cin ? `${fmtDate(l.cin)}〜${fmtDate(l.cout)}` : '', l.note, 'タップで日付・料金を変更'].filter(Boolean).join(' · '))}</div></div>
         <span class="chev">›</span></li></ul>
       <div class="money-row"><input type="number" inputmode="numeric" min="0" step="1" data-field="nights" value="${esc(n.n)}" aria-label="泊数"><span class="unit">泊</span></div>
@@ -2457,13 +2474,13 @@ async function editLodging(p, s) {
   const i = p.stops.indexOf(s), isNew = !s.lodging, auto = { cin: (i > 0 && s.leg.date) || '', cout: p.stops[i + 1]?.leg.date || '' };
   if (!isNew) Object.assign(auto, stayDates(p, i));
   if (auto.cout <= auto.cin) auto.cout = '';
-  let l = { place: null, cost: 0, cur: 'USD', note: '', ...s.lodging };
+  let l = { place: null, cost: 0, cur: 'USD', note: '', ...s.lodging, ...(isNew ? {} : { cost: lodgingTotal(p, i) }) };
   l.cin ||= auto.cin; l.cout ||= auto.cout;  let v;
   for (;;) {
   v = await formDialog(`🛏 ${s.lodging?.place?.name || stopPlace(s)?.name || ''} に泊まる`, [
     { name: 'cin', type: 'date', label: 'チェックイン', value: l.cin },
     { name: 'cout', type: 'date', label: 'チェックアウト', value: l.cout },
-    { name: 'cost', curName: 'cur', type: 'money', label: '1泊の料金(税・リゾートフィー込み)', value: l.cost, cur: l.cur },
+    { name: 'cost', curName: 'cur', type: 'money', label: '料金の合計(全泊分。税・手数料込み)', value: l.cost, cur: l.cur },
     { name: 'note', label: 'メモ', value: l.note },
   ], { deletable: !!s.lodging, deleteLabel: '泊まらない' });
   if (!v) return;
@@ -2472,7 +2489,7 @@ async function editLodging(p, s) {
   l = v; // 入力した内容を残して開き直す
   }
   if (v._delete) s.lodging = null;
-  else { s.lodging = { place: s.lodging?.place || null, ...(s.lodging?.hotel ? { hotel: s.lodging.hotel } : {}), ...v }; setLodgingDates(p, i, v.cin, v.cout); }
+  else { s.lodging = { place: s.lodging?.place || null, ...(s.lodging?.hotel ? { hotel: s.lodging.hotel } : {}), ...v, sum: true }; setLodgingDates(p, i, v.cin, v.cout); }
   commit();
 }
 
@@ -2728,7 +2745,7 @@ $('#view').addEventListener('click', e => {
     case 'addRental': editRental(p); break;
     case 'editRental': editRental(p, rentalsOf(p).find(r => r.id === t.dataset.id)); break;
     case 'findHotel': openHotelSearch(p, ui.stop); break;
-    case 'hotelToStop': { const l = s.lodging, x = stayDates(p, ui.stop), own = ownLodgingDates(s); placeHotel(p, ui.stop, l.place, clone(l), own ? l.cin : x.cin, own ? l.cout : x.cout); break; }
+    case 'hotelToStop': { fixLodgingTotal(p, ui.stop); const l = s.lodging, x = stayDates(p, ui.stop), own = ownLodgingDates(s); placeHotel(p, ui.stop, l.place, clone(l), own ? l.cin : x.cin, own ? l.cout : x.cout); break; }
     case 'addSpot':
       openPicker({
         title: `${stopPlace(s)?.name || ''} で立ち寄る場所`, multi: true, cands: true, plan: p,
@@ -2761,6 +2778,7 @@ $('#view').addEventListener('change', e => {
   if (f === 'plan') { ui.planId = v; ui.stop = -1; }
   else if (f === 'mode') s.mode = v;
   else if (f === 'nights') {
+    fixLodgingTotal(p, ui.stop); // 泊数を変えても合計は動かさない
     const a = autoNights(p, ui.stop), n = Math.max(0, Math.round(num(v)));
     s.nightsManual = v.trim() !== '' && !(s.lodging ? (a.auto || a.last) && a.n === n : n === 0); // 空欄や自動と同じ値なら自動のまま
     s.nights = s.nightsManual ? n : 1;
