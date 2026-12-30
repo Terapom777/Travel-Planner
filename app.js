@@ -21,7 +21,7 @@ function storeSafe(k, v) {
   setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
 }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-c'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-f'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -572,7 +572,7 @@ function openOptimizer(p) {
   const mid = p.stops.map((s, k) => k).filter(k => k > 0 && k < last);
   mid.forEach(k => {
     const s = p.stops[k];
-    if (!o.nights[s.id]) { const n = nightsOf(p, k).n || 1; o.nights[s.id] = [Math.max(0, n - 1), n + 1]; }
+    if (!o.nights[s.id]) { const n = nightsOf(p, k).n || autoNights(p, k).n || 1; o.nights[s.id] = [Math.max(0, n - 1), n + 1]; }
   });
   const pairs = [];
   for (let x = 0; x < flights.length; x++) for (let y = x + 1; y < flights.length; y++) pairs.push(`${flights[x]}-${flights[y]}`);
@@ -820,7 +820,7 @@ function openOptimizer(p) {
         Object.assign(Lb, { cost: 0, bundle: p.stops[r.bundle.a].id });
       }
     }
-    mid.forEach((k, j) => (p.stops[k].nights = r.nights[j]));
+    mid.forEach((k, j) => Object.assign(p.stops[k], { nights: r.nights[j], nightsManual: true }));
     p.stops.forEach(s => { if (s.lodging) s.lodging.cin = s.lodging.cout = ''; }); // 新しい日程に合わせる
     dlg.close(); commit();
     toast('日程を反映しました。各区間の「便を探す」で実際の便を選べます', 5000);
@@ -909,7 +909,17 @@ const gfUrl = (from, to, date) =>
 /* =========================================================
  * 日付・費用
  * ========================================================= */
+/* 泊数。優先順は、宿に入れた日付 → 手で入れた泊数 → (宿があるときだけ)移動日。宿も泊数も入れていなければ推測せず0泊 */
+const ownLodgingDates = s => !!(s.lodging?.cin && s.lodging.cout > s.lodging.cin);
+// 以前の版で手で入れた泊数(初期値の1以外)も、手入力として扱う
+const typedNights = (p, i) => p.stops[i].nightsManual || (!autoNights(p, i).auto && !autoNights(p, i).last && num(p.stops[i].nights) > 1);
 function nightsOf(p, i) {
+  const s = p.stops[i], a = autoNights(p, i);
+  if (ownLodgingDates(s)) return { n: dayDiff(s.lodging.cin, s.lodging.cout), auto: false, last: a.last };
+  if (typedNights(p, i)) return { n: num(s.nights), auto: false, manual: true, last: a.last };
+  return s.lodging ? a : { n: 0, auto: false, last: a.last };
+}
+function autoNights(p, i) {
   if (i === p.stops.length - 1 && i > 0) return { n: 0, auto: false, last: true }; // 旅程の最後(帰着地)は泊まらない
   const a = i > 0 ? dayNum(p.stops[i].leg.date) : null;
   const b = dayNum(p.stops[i + 1]?.leg.date);
@@ -919,12 +929,9 @@ function nightsOf(p, i) {
 /* 宿の日付: 前後の移動日から決まる日付と、手で入れた日付(あれば優先) */
 function stayDates(p, i) {
   const cin = (i > 0 && p.stops[i].leg.date) || '', n = nightsOf(p, i).n;
-  return { cin, cout: p.stops[i + 1]?.leg.date || (cin && n ? addDaysISO(cin, n) : '') };
+  return { cin, cout: (!p.stops[i].nightsManual && p.stops[i + 1]?.leg.date) || (cin && n ? addDaysISO(cin, n) : '') };
 }
-function lodgingNights(p, i) {
-  const l = p.stops[i].lodging;
-  return l?.cin && l.cout > l.cin ? dayDiff(l.cin, l.cout) : nightsOf(p, i).n;
-}
+const lodgingNights = (p, i) => nightsOf(p, i).n;
 /* 宿の日付を設定する。移動日が未定ならその日付で埋める(決まっている移動日は変えない) */
 function setLodgingDates(p, i, cin, cout) {
   const s = p.stops[i], next = p.stops[i + 1];
@@ -932,13 +939,17 @@ function setLodgingDates(p, i, cin, cout) {
     if (i > 0 && !s.leg.date) s.leg.date = cin;
     if (next && !next.leg.date) next.leg.date = cout;
   }
+  s.lodging.cin = s.lodging.cout = '';
   const auto = stayDates(p, i);
   const own = cin && cout && (cin !== auto.cin || cout !== auto.cout);
   s.lodging.cin = own ? cin : ''; s.lodging.cout = own ? cout : '';
 }
 function tripDays(p) {
   const ds = p.stops.slice(1).map(s => dayNum(s.leg.date)).filter(x => x != null);
-  if (ds.length >= 2) return Math.max(...ds) - Math.min(...ds) + 1;
+  if (ds.length >= 2) {
+    const e = p.stops.length - 1; // 最後の経由地に手で泊数を入れたときは、その分も日数に足す
+    return Math.max(...ds) - Math.min(...ds) + 1 + (p.stops[e].leg.date ? nightsOf(p, e).n : 0);
+  }
   return p.stops.reduce((n, _, i) => n + nightsOf(p, i).n, 0) + 1;
 }
 
@@ -1101,8 +1112,12 @@ function legCard(p, i) {
 function stopCard(p, i) {
   const s = p.stops[i], c = stopPlace(s), n = nightsOf(p, i);
   const arr = i > 0 ? s.leg.date : '', dep = p.stops[i + 1]?.leg.date || '';
-  const range = arr && dep && arr !== dep ? `${fmtDate(arr)}〜${fmtDate(dep)}` : arr ? fmtDate(arr) : dep ? `〜${fmtDate(dep)}` : '';
-  const meta = [range, n.n ? `${n.n}泊` : '', s.lodging ? '🛏 ' + (s.lodging.place?.name || '宿') : n.n ? '宿未定' : '', s.spots.length ? `スポット${s.spots.length}` : ''].filter(Boolean);
+  const l = s.lodging;
+  const range = ownLodgingDates(s) ? `${fmtDate(l.cin)}〜${fmtDate(l.cout)}`
+    : !n.n ? fmtDate(arr) // 泊まらない経由地は着く日だけ
+    : n.manual && arr ? `${fmtDate(arr)}〜${fmtDate(addDaysISO(arr, n.n))}`
+    : arr && dep && arr !== dep ? `${fmtDate(arr)}〜${fmtDate(dep)}` : arr ? fmtDate(arr) : dep ? `〜${fmtDate(dep)}` : '';
+  const meta = [range, n.n ? `${n.n}泊` : '', s.lodging ? '🛏 ' + (s.lodging.place?.name || '宿') : '', s.spots.length ? `スポット${s.spots.length}` : ''].filter(Boolean);
   return `<div class="tl-stop" data-act="openStop" data-i="${i}">
     <span class="num stop">${i + 1}</span>
     <div class="info"><div class="name">${esc(c?.name || '(削除された場所)')}</div><div class="meta">${esc(meta.join(' · '))}</div></div>
@@ -1173,6 +1188,18 @@ function viewTimeline(p) {
     <p class="sub">× 旅行日数(${c.days}日)で計算します</p>`;
 }
 
+function stayHint(p, i) {
+  const s = p.stops[i], a = autoNights(p, i), arr = i > 0 ? s.leg.date : '', dep = p.stops[i + 1]?.leg.date || '';
+  const range = a.auto ? `${fmtDate(arr)} 着 〜 ${fmtDate(dep)} 発` : arr ? `${fmtDate(arr)} 着` : '';
+  if (ownLodgingDates(s)) return `<p class="sub">宿に入れた日付(${fmtDate(s.lodging.cin)}〜${fmtDate(s.lodging.cout)})の泊数です</p>`;
+  if (!s.lodging && !typedNights(p, i)) return `<p class="sub">${range ? range + ' · ' : ''}宿を設定するか、泊数を入れるまでは0泊です</p>`;
+  if (typedNights(p, i)) {
+    const diff = a.auto ? ` · 移動日どおりなら${a.n}泊` : '';
+    return `<p class="sub">${range ? range + ' · ' : ''}手で入れた泊数で計算しています${diff}${s.lodging && (a.auto || a.last) ? ' <button class="text-btn" data-act="autoNights">自動に戻す</button>' : ''}</p>`;
+  }
+  return `<p class="sub">${a.auto ? `${range} · 移動日から計算した泊数です。手で変えられます` : a.last ? `${range ? range + ' · ' : ''}最後の経由地なので0泊です。泊まる場合は泊数を入れてください` : '泊数を入れてください'}</p>`;
+}
+
 function viewStop(p, i) {
   const s = p.stops[i], place = stopPlace(s), n = nightsOf(p, i);
   const spots = spotsOf(s);
@@ -1218,12 +1245,8 @@ function viewStop(p, i) {
       </div>
     </div>
     <h3 class="sec">滞在</h3>
-    ${n.last
-      ? `<p class="sub">${arr ? fmtDate(arr) + ' 着 · ' : ''}旅程の最後の経由地です(泊数なし)</p>`
-      : n.auto
-      ? `<p class="sub">${fmtDate(arr)} 着 〜 ${fmtDate(dep)} 発 · <b>${n.n}泊</b>(区間の日付から自動計算)</p>`
-      : `<div class="money-row"><input type="number" inputmode="numeric" min="0" step="1" data-field="nights" value="${esc(s.nights)}" aria-label="泊数"><span class="unit">泊</span></div>
-         <p class="sub">前後の区間に日付を入れると、自動で計算されます</p>`}
+    <div class="money-row"><input type="number" inputmode="numeric" min="0" step="1" data-field="nights" value="${esc(n.n)}" aria-label="泊数"><span class="unit">泊</span></div>
+    ${stayHint(p, i)}
     <h3 class="sec">宿</h3>
     ${lodging}
     <div class="sec-row">
@@ -1384,6 +1407,17 @@ function renderMap() {
 function drawMap() {
   clearOverlays();
   const pts = [];
+  // 宿のピン。同じ宿に続けて泊まるときは1本にまとめる
+  const lodged = new Map();
+  const addLodging = s => {
+    const h = s.lodging?.place;
+    if (!h || !Number.isFinite(h.lat) || !Number.isFinite(h.lng)) return;
+    const k = `${h.lat.toFixed(5)},${h.lng.toFixed(5)}`;
+    if (lodged.has(k)) return;
+    lodged.set(k, h);
+    addPin(h, '🛏', COL.lodge, `宿: ${h.name}`);
+    pts.push(h);
+  };
   let key;
   {
     const p = curPlan();
@@ -1395,6 +1429,7 @@ function drawMap() {
         if (i > 0) drawLeg(p, i);
         const c = stopPlace(s);
         if (c) { addPin(c, String(i + 1), COL.stop, `${i + 1}. ${c.name}`); pts.push(c); }
+        addLodging(s);
       });
     } else {
       const s = p.stops[si], c = stopPlace(s);
@@ -1405,9 +1440,9 @@ function drawMap() {
         addPin(x, String(j + 1), COL.accent, `${j + 1}. ${x.name}`);
         pts.push(x);
       });
-      if (s.lodging?.place) { addPin(s.lodging.place, '🛏', COL.lodge, `宿: ${s.lodging.place.name}`); pts.push(s.lodging.place); }
+      addLodging(s);
     }
-    key = `${ui.tab}:${p.id}:${si}:${pts.length}`;
+    key = `${ui.tab}:${p.id}:${si}:${pts.length}:${[...lodged.keys()].join('|')}`;
   }
   if (key !== lastFit && pts.length) {
     lastFit = key;
@@ -2735,6 +2770,7 @@ $('#view').addEventListener('click', e => {
     case 'rmStop': removeStopWithUndo(p, ui.stop); break;
     case 'rmStopAt': removeStopWithUndo(p, i); break;
     case 'editLodging': editLodging(p, s); break;
+    case 'autoNights': s.nightsManual = false; commit(); break;
     case 'addRental': editRental(p); break;
     case 'editRental': editRental(p, rentalsOf(p).find(r => r.id === t.dataset.id)); break;
     case 'findHotel': openHotelSearch(p, ui.stop); break;
@@ -2769,7 +2805,12 @@ $('#view').addEventListener('change', e => {
   const v = e.target.value;
   if (f === 'plan') { ui.planId = v; ui.stop = -1; }
   else if (f === 'mode') s.mode = v;
-  else if (f === 'nights') s.nights = Math.max(0, Math.round(num(v)));
+  else if (f === 'nights') {
+    const a = autoNights(p, ui.stop), n = Math.max(0, Math.round(num(v)));
+    s.nightsManual = v.trim() !== '' && !(s.lodging ? (a.auto || a.last) && a.n === n : n === 0); // 空欄や自動と同じ値なら自動のまま
+    s.nights = s.nightsManual ? n : 1;
+    if (s.lodging) s.lodging.cin = s.lodging.cout = ''; // 宿代も今入れた泊数に合わせる
+  }
   else if (f === 'dailyAmount') p.daily = { ...p.daily, amount: num(v) };
   else if (f === 'dailyCur') p.daily = { ...p.daily, cur: v };
   commit();
