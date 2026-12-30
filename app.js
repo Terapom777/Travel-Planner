@@ -11,7 +11,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.08-a'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-a'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -944,8 +944,19 @@ function stopCost(p, i) {
   }
   return c;
 }
+/* レンタカー: 1回の予約の合計を案ごとに持つ。借りる・返す場所は候補のidで覚える(外して入れ直しても切れない) */
+const rentalsOf = p => p.rentals || [];
+function rentalRange(p, r) {
+  const ids = p.stops.map(s => s.candId);
+  const from = ids.indexOf(r.from), to = ids.lastIndexOf(r.to);
+  return from >= 0 && to > from ? [from, to] : null;
+}
+const rentalForLeg = (p, i) => p.stops[i].leg.mode === 'drive'
+  ? rentalsOf(p).find(r => { const x = rentalRange(p, r); return x && i > x[0] && i <= x[1]; }) : null;
+
 function planCost(p) {
   const c = zeroCost();
+  rentalsOf(p).forEach(r => (c.ground += toJPY(num(r.cost), r.cur)));
   p.stops.forEach((_, i) => { addCost(c, legCost(p, i)); addCost(c, stopCost(p, i)); });
   c.days = p.stops.length ? tripDays(p) : 0;
   c.daily = toJPY(num(p.daily?.amount), p.daily?.cur || 'USD') * c.days;
@@ -1035,6 +1046,8 @@ function legCard(p, i) {
     meta.push(routeText(r));
     if (r?.m) meta.push('ガソリン約' + fmtUSD(gasCost(r.m)) + (r.toll ? ' + 通行料' + fmtMoney(r.toll.amount, r.toll.cur) : ''));
   }
+  const rental = rentalForLeg(p, i);
+  if (rental) meta.push(`🔑 ${rental.name || 'レンタカー'}(料金は下にまとめて計上)`);
   if (L.mode === 'flight') meta.push(L.flight ? flightSummary(L) : '便はまだ選んでいません');
   if (L.bundle) meta.push('🔗 別の区間とまとめ買い');
   if (num(L.cost)) meta.push((L.mode === 'drive' ? '+ ' : '') + fmtMoney(num(L.cost), L.cur));
@@ -1073,6 +1086,23 @@ function removeStopWithUndo(p, k) {
   toast(`「${name}」を旅程から外しました`, 5000, { label: '元に戻す', fn: () => { p.stops = before; commit(); } });
 }
 
+function rentalSection(p) {
+  const list = rentalsOf(p);
+  const drives = p.stops.some((s, i) => i > 0 && s.leg.mode === 'drive');
+  if (!list.length && !drives) return '';
+  const split = p.stops.filter((s, i) => i > 0 && s.leg.mode === 'drive' && num(s.leg.cost)).length;
+  return `<h3 class="sec">レンタカー</h3>
+    ${list.length ? `<ul class="list">${list.map(r => {
+      const x = rentalRange(p, r);
+      const where = x ? `${candById(r.from)?.name || ''} → ${candById(r.to)?.name || ''}` : '⚠️ 借りる場所・返す場所を選び直してください';
+      return `<li class="item" data-act="editRental" data-id="${r.id}"><span class="kind">🔑</span>
+        <div class="info"><div class="name">${esc(r.name || 'レンタカー')} · ${fmtMoney(num(r.cost), r.cur)}</div>
+        <div class="meta">${esc([where, r.note].filter(Boolean).join(' · '))}</div></div><span class="chev">›</span></li>`;
+    }).join('')}</ul>` : '<p class="sub">1回の予約の合計を入れると、何日・何か所まわっても1回だけ計上します</p>'}
+    ${split ? `<p class="sub">⚠️ 移動ごとに入力した車の費用が${split}件あります。下のボタンから1つにまとめられます</p>` : ''}
+    <button class="add-btn" data-act="addRental">＋ ${split ? '分かれている費用を1つのレンタカーにまとめる' : 'レンタカーを追加'}</button>`;
+}
+
 function viewTimeline(p) {
   const c = planCost(p);
   const chips = [['✈️', c.flight], ['🚗', c.ground], ['🛏', c.lodging], ['🚇', c.local], ['🎟', c.sight], ['🍔', c.daily]]
@@ -1089,6 +1119,7 @@ function viewTimeline(p) {
     <h3 class="sec">旅程</h3>
     ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・下の「まだ入れていない場所」へドラッグで外せます</p>' : '<p class="empty">行きたい場所を追加して、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も経由地として入れてください。</p>'}
     <ol class="tl">${items}</ol>
+    ${rentalSection(p)}
     <div class="tray">
       <h3 class="sec">まだ入れていない場所 <span class="count">${tray.length}</span></h3>
       ${tray.length ? '<p class="drag-hint">「入れる」か、上の旅程の好きな位置へドラッグ</p>' : ''}
@@ -1391,10 +1422,15 @@ function renderPickerCands() {
 }
 function renderPickerResults() {
   const added = pickerCtx?.addedPid || new Set();
+  const label = r => {
+    const p = pickerCtx?.placeIn, c = p && r.pid && data.candidates.find(x => x.pid === r.pid);
+    if (c) return isPlaced(p, c.id) ? 'もう一度入れる' : '旅程に入れる';
+    return added.has(r.pid) ? '✓ 追加' : pickerCtx?.multi ? '追加' : '選ぶ';
+  };
   $('#pickerResults').innerHTML = pickerResults.length
     ? pickerResults.map((r, i) => `<li>
         <div class="info"><div class="name">${esc(r.name)}</div><div class="meta">${esc([PRICE[r.price], r.rating ? '★' + r.rating : '', r.addr].filter(Boolean).join(' · '))}</div></div>
-        <button class="pick-btn ${added.has(r.pid) ? 'done' : ''}" data-res="${i}">${added.has(r.pid) ? '✓ 追加' : pickerCtx?.multi ? '追加' : '選ぶ'}</button></li>`).join('')
+        <button class="pick-btn ${added.has(r.pid) && !pickerCtx?.placeIn ? 'done' : ''}" data-res="${i}">${label(r)}</button></li>`).join('')
     : '<li class="meta">見つかりませんでした</li>';
 }
 
@@ -1422,6 +1458,9 @@ $('#picker').addEventListener('click', e => {
   if (rb) {
     const r = pickerResults[+rb.dataset.res];
     if (!ctx.multi) { ctx.picked = r; $('#picker').close(); return; }
+    // 登録済みの場所は、追加しても何も変わらないので、そのまま旅程に入れる画面へ進む
+    const known = ctx.placeIn && r.pid && data.candidates.find(x => x.pid === r.pid);
+    if (known) { $('#picker').close(); placeCand(ctx.placeIn, known); return; }
     (ctx.addedPid ||= new Set()).add(r.pid);
     const c = ctx.onPick(r);
     if (c && ctx.cands) (ctx.added ||= new Set()).add(c.id);
@@ -2311,13 +2350,46 @@ async function editLeg(p, i) {
   const v = await formDialog(`${a?.name || ''} → ${b?.name || ''}`, [
     { name: 'mode', type: 'select', label: '移動手段', value: L.mode, options: Object.entries(LEGS).map(([k, x]) => ({ v: k, l: `${x.icon} ${x.label}` })) },
     { name: 'date', type: 'date', label: '日付(出発日)', value: L.date },
-    { name: 'cost', curName: 'cur', type: 'money', label: '費用(飛行機は便を選ぶと自動。車はレンタカー代など、ガソリン・通行料以外)', value: L.cost, cur: L.cur },
+    { name: 'cost', curName: 'cur', type: 'money', label: '費用(飛行機は便を選ぶと自動。レンタカー代は旅程の下の「レンタカー」へ)', value: L.cost, cur: L.cur },
     { name: 'note', label: 'メモ(予約番号など)', value: L.note },
   ]);
   if (!v) return;
   if (v.mode !== 'flight' && L.mode === 'flight') unbundle(p, L);
   Object.assign(L, v);
   commit();
+}
+
+async function editRental(p, r) {
+  const isNew = !r;
+  const opts = [...new Set(p.stops.map(s => s.candId))].map(id => ({ v: id, l: candById(id)?.name || '(削除された場所)' }));
+  if (opts.length < 2) { toast('先に、借りる場所と返す場所を旅程に入れてください'); return; }
+  const driveAt = p.stops.map((s, i) => i).filter(i => i > 0 && p.stops[i].leg.mode === 'drive');
+  // 新規のとき、移動ごとに分けて入力済みの費用があれば合計を最初から入れておく
+  const old = isNew ? driveAt.map(i => p.stops[i].leg).filter(L => num(L.cost)) : [];
+  const cur = old.length && old.every(L => L.cur === old[0].cur) ? old[0].cur : old.length ? 'JPY' : 'USD';
+  const sum = old.reduce((n, L) => n + (L.cur === cur ? num(L.cost) : toJPY(num(L.cost), L.cur)), 0);
+  const lastDrive = driveAt[driveAt.length - 1];
+  const x = r || {
+    id: uid(), name: '', note: '', cur, cost: Math.round(sum * 100) / 100,
+    from: driveAt.length ? p.stops[driveAt[0] - 1].candId : p.stops[0].candId,
+    to: driveAt.length ? p.stops[lastDrive].candId : p.stops[p.stops.length - 1].candId,
+  };
+  const v = await formDialog('レンタカー', [
+    { name: 'name', label: '会社・車種など', value: x.name, placeholder: '例: Alamo SUV' },
+    { name: 'from', type: 'select', label: '借りる場所', value: x.from, options: opts },
+    { name: 'to', type: 'select', label: '返す場所', value: x.to, options: opts },
+    { name: 'cost', curName: 'cur', type: 'money', label: '予約全体の合計(ガソリン・通行料は自動計算なので除く)', value: x.cost, cur: x.cur },
+    ...(old.length ? [{ name: 'merge', type: 'checkbox', label: `移動ごとに入れた車の費用${old.length}件を消して、この金額にまとめる`, value: true }] : []),
+    { name: 'note', label: 'メモ(予約番号など)', value: x.note },
+  ], { deletable: !isNew });
+  if (!v) return;
+  if (v._delete) { p.rentals = rentalsOf(p).filter(y => y !== r); commit(); return; }
+  const { merge, ...vals } = v;
+  if (merge) old.forEach(L => (L.cost = 0));
+  Object.assign(x, vals);
+  if (isNew) p.rentals = [...rentalsOf(p), x];
+  commit();
+  if (!rentalRange(p, x)) toast('返す場所が、旅程で借りる場所より後になるように選んでください', 5000);
 }
 
 async function editLodging(p, s) {
@@ -2585,7 +2657,7 @@ $('#view').addEventListener('click', e => {
   const i = +t.dataset.i, j = +t.dataset.j;
   switch (t.dataset.act) {
     case 'addCand':
-      openPicker({ title: '行きたい場所を追加', multi: true, onPick: r => { const c = ensureCand(r); render(true); return c; } });
+      openPicker({ title: '行きたい場所を追加', multi: true, placeIn: p, onPick: r => { const c = ensureCand(r); render(true); return c; } });
       break;
     case 'place': placeCand(p, candById(t.dataset.id)); break;
     case 'editCand': editCand(candById(t.dataset.id)); break;
@@ -2611,6 +2683,8 @@ $('#view').addEventListener('click', e => {
     case 'rmStop': removeStopWithUndo(p, ui.stop); break;
     case 'rmStopAt': removeStopWithUndo(p, i); break;
     case 'editLodging': editLodging(p, s); break;
+    case 'addRental': editRental(p); break;
+    case 'editRental': editRental(p, rentalsOf(p).find(r => r.id === t.dataset.id)); break;
     case 'findHotel': openHotelSearch(p, ui.stop); break;
     case 'copyLodging': s.lodging = clone(p.stops[ui.stop - 1].lodging); commit(); break;
     case 'addSpot':
