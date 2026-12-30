@@ -21,7 +21,7 @@ function storeSafe(k, v) {
   setTimeout(() => toast('⚠️ 保存できませんでした。メニュー →「データを書き出す」でバックアップを取ってください', 10000), 0);
 }
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-const APP_VERSION = '2026.12.30-h'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
+const APP_VERSION = '2026.12.30-i'; // 更新したら変える(メニューに表示して、新しい版が読まれているか確認できるように)
 const clone = o => JSON.parse(JSON.stringify(o));
 
 const K = { key: 'tp.key', data: 'tp.data', settings: 'tp.settings', routes: 'tp.routes', ui: 'tp.ui', flights: 'tp.flights' };
@@ -529,13 +529,11 @@ function openHotelSearch(p, i) {
     if (!b) return;
     const h = st.list[+b.dataset.hpick];
     const note = [h.cls ? `${h.cls}つ星` : '', h.rating ? `評価${h.rating}` : ''].filter(Boolean).join('・');
-    s.lodging = {
-      place: { name: h.name, lat: h.lat, lng: h.lng, addr: '' },
+    dlg.close();
+    placeHotel(p, i, { name: h.name, lat: h.lat, lng: h.lng }, {
       cost: h.night ?? 0, cur: 'JPY', note,
       hotel: { link: h.link, img: h.img, rating: h.rating, reviews: h.reviews, cls: h.cls, total: h.total, cin: st.params.check_in_date, cout: st.params.check_out_date },
-    };
-    setLodgingDates(p, i, st.params.check_in_date, st.params.check_out_date);
-    dlg.close(); commit(); toast('宿を設定しました');
+    }, st.params.check_in_date, st.params.check_out_date);
   };
   dlg.showModal();
 }
@@ -915,9 +913,10 @@ const ownLodgingDates = s => !!(s.lodging?.cin && s.lodging.cout > s.lodging.cin
 const typedNights = (p, i) => p.stops[i].nightsManual || (!autoNights(p, i).auto && !autoNights(p, i).last && num(p.stops[i].nights) > 1);
 function nightsOf(p, i) {
   const s = p.stops[i], a = autoNights(p, i);
+  if (!s.lodging) return { n: 0, auto: false, last: a.last }; // 「ここに泊まる」にチェックした場所だけ泊まる
   if (ownLodgingDates(s)) return { n: dayDiff(s.lodging.cin, s.lodging.cout), auto: false, last: a.last };
   if (typedNights(p, i)) return { n: num(s.nights), auto: false, manual: true, last: a.last };
-  return s.lodging ? a : { n: 0, auto: false, last: a.last };
+  return a;
 }
 function autoNights(p, i) {
   if (i === p.stops.length - 1 && i > 0) return { n: 0, auto: false, last: true }; // 旅程の最後(帰着地)は泊まらない
@@ -1102,10 +1101,11 @@ function stopCard(p, i) {
     : !n.n ? fmtDate(arr) // 泊まらない経由地は着く日だけ
     : n.manual && arr ? `${fmtDate(arr)}〜${fmtDate(addDaysISO(arr, n.n))}`
     : arr && dep && arr !== dep ? `${fmtDate(arr)}〜${fmtDate(dep)}` : arr ? fmtDate(arr) : dep ? `〜${fmtDate(dep)}` : '';
-  const meta = [range, n.n ? `${n.n}泊` : '', s.lodging ? '🛏 ' + (s.lodging.place?.name || '宿') : '', s.spots.length ? `スポット${s.spots.length}` : ''].filter(Boolean);
+  const meta = [range, n.n ? `${n.n}泊` : '', s.lodging ? `🛏 ${s.lodging.place?.name ? s.lodging.place.name + ' ' : ''}${num(s.lodging.cost) ? fmtMoney(num(s.lodging.cost), s.lodging.cur) + '/泊' : '料金未入力'}` : '', s.spots.length ? `スポット${s.spots.length}` : ''].filter(Boolean);
   return `<div class="tl-stop" data-act="openStop" data-i="${i}">
-    <span class="num stop">${i + 1}</span>
+    <span class="num stop" ${s.lodging ? `style="background:${COL.lodge}"` : ''}>${i + 1}</span>
     <div class="info"><div class="name">${esc(c?.name || '(削除された場所)')}</div><div class="meta">${esc(meta.join(' · '))}</div></div>
+    <label data-act="none" title="ここに泊まる(ホテル)" style="display:flex;align-items:center;gap:4px;padding:8px 4px;font-size:13px;white-space:nowrap;cursor:pointer"><input type="checkbox" data-field="stay" data-i="${i}" ${s.lodging ? 'checked' : ''} style="width:20px;height:20px;margin:0">🛏泊まる</label>
     <button class="rm-btn" data-act="rmStopAt" data-i="${i}" aria-label="旅程から外す" title="旅程から外す">✕</button>
     <span class="chev">›</span></div>`;
 }
@@ -1155,7 +1155,7 @@ function viewTimeline(p) {
     ${p.stops.length ? '<p class="drag-hint">ドラッグで並べ替え・✕で外せます</p>' : '<p class="empty">「＋ 場所を追加」から、旅の順番に並べていきます。<br>日本の出発空港・帰着空港も入れてください。</p>'}
     <ol class="tl">${items}</ol>
     <button class="add-btn" data-act="addCand">＋ 場所を追加</button>
-    <p class="sub">選ぶとすぐ旅程に入ります。観光地やお店は、旅程の町を開いて「＋ スポットを追加」からも入れられます</p>
+    <p class="sub">空港・町・観光地・ホテル、何でもここから追加します。泊まる場所は「🛏泊まる」にチェックを入れてください</p>
     ${rentalSection(p)}
     <h3 class="sec">食費・その他(1日あたり)</h3>
     <div class="money-row">
@@ -1169,7 +1169,7 @@ function stayHint(p, i) {
   const s = p.stops[i], a = autoNights(p, i), arr = i > 0 ? s.leg.date : '', dep = p.stops[i + 1]?.leg.date || '';
   const range = a.auto ? `${fmtDate(arr)} 着 〜 ${fmtDate(dep)} 発` : arr ? `${fmtDate(arr)} 着` : '';
   if (ownLodgingDates(s)) return `<p class="sub">宿に入れた日付(${fmtDate(s.lodging.cin)}〜${fmtDate(s.lodging.cout)})の泊数です</p>`;
-  if (!s.lodging && !typedNights(p, i)) return `<p class="sub">${range ? range + ' · ' : ''}宿を設定するか、泊数を入れるまでは0泊です</p>`;
+  if (!s.lodging && !typedNights(p, i)) return `<p class="sub">${range ? range + ' · ' : ''}泊まらない場所です</p>`;
   if (typedNights(p, i)) {
     const diff = a.auto ? ` · 移動日どおりなら${a.n}泊` : '';
     return `<p class="sub">${range ? range + ' · ' : ''}手で入れた泊数で計算しています${diff}${s.lodging && (a.auto || a.last) ? ' <button class="text-btn" data-act="autoNights">自動に戻す</button>' : ''}</p>`;
@@ -1198,15 +1198,18 @@ function viewStop(p, i) {
         <button class="del" data-act="rmSpot" data-j="${j}" aria-label="外す">✕</button>
       </div></div></li>`;
   });
-  const prevLodging = p.stops[i - 1]?.lodging;
-  const lodging = s.lodging
-    ? `<ul class="list"><li class="item" data-act="editLodging">${s.lodging.hotel?.img ? `<img class="ht-img sm" src="${esc(s.lodging.hotel.img)}" alt="" width="40" height="40" loading="lazy">` : '<span class="kind">🛏</span>'}
-        <div class="info"><div class="name">${esc(s.lodging.place?.name || '宿(場所未設定)')}</div>
-        <div class="meta">${esc([fmtMoney(num(s.lodging.cost), s.lodging.cur) + ' / 泊 × ' + lodgingNights(p, i) + '泊', s.lodging.cin ? `${fmtDate(s.lodging.cin)}〜${fmtDate(s.lodging.cout)}(移動日と違う日付)` : '', s.lodging.note].filter(Boolean).join(' · '))}</div></div>
+  const l = s.lodging;
+  const lodging = `
+    <label class="f check"><input type="checkbox" data-field="stay" data-i="${i}" ${l ? 'checked' : ''}><span>🛏 ここに泊まる(ホテル)</span></label>
+    ${l ? `<ul class="list"><li class="item" data-act="editLodging">${l.hotel?.img ? `<img class="ht-img sm" src="${esc(l.hotel.img)}" alt="" width="40" height="40" loading="lazy">` : '<span class="kind">🛏</span>'}
+        <div class="info"><div class="name">${esc(`${l.place?.name ? l.place.name + ' · ' : ''}${fmtMoney(num(l.cost), l.cur)} / 泊 × ${n.n}泊`)}</div>
+        <div class="meta">${esc([l.cin ? `${fmtDate(l.cin)}〜${fmtDate(l.cout)}` : '', l.note, 'タップで日付・料金を変更'].filter(Boolean).join(' · '))}</div></div>
         <span class="chev">›</span></li></ul>
-        <div class="btn-row"><button class="add-btn ghost" data-act="findHotel">🔍 別のホテルを探す</button>${s.lodging.hotel?.link ? `<a class="add-btn ghost" href="${esc(s.lodging.hotel.link)}" target="_blank" rel="noopener">ホテルのサイト ↗</a>` : ''}</div>`
-    : `<div class="btn-row"><button class="add-btn" data-act="findHotel">🔍 ホテルを探す</button><button class="add-btn ghost" data-act="editLodging">＋ 手入力で設定</button>
-        ${prevLodging ? '<button class="add-btn ghost" data-act="copyLodging">前の経由地と同じ宿</button>' : ''}</div>`;
+      <div class="money-row"><input type="number" inputmode="numeric" min="0" step="1" data-field="nights" value="${esc(n.n)}" aria-label="泊数"><span class="unit">泊</span></div>
+      ${stayHint(p, i)}
+      ${l.hotel?.link ? `<a class="add-btn ghost" href="${esc(l.hotel.link)}" target="_blank" rel="noopener">ホテルのサイト ↗</a>` : ''}
+      ${l.place?.name ? `<button class="add-btn" data-act="hotelToStop">「${esc(l.place.name)}」を旅程の場所にする</button>` : ''}` : ''}
+    <button class="add-btn ghost" data-act="findHotel">🔍 ${l && !l.place ? '別のホテルに変える' : 'この近くのホテルを探して旅程に入れる'}</button>`;
   const c = stopCost(p, i);
   const arr = i > 0 ? s.leg.date : '', dep = p.stops[i + 1]?.leg.date || '';
 
@@ -1221,18 +1224,16 @@ function viewStop(p, i) {
         <button data-act="stopDown" ${i === p.stops.length - 1 ? 'disabled' : ''} aria-label="後ろへ">↓</button>
       </div>
     </div>
-    <h3 class="sec">滞在</h3>
-    <div class="money-row"><input type="number" inputmode="numeric" min="0" step="1" data-field="nights" value="${esc(n.n)}" aria-label="泊数"><span class="unit">泊</span></div>
-    ${stayHint(p, i)}
-    <h3 class="sec">宿</h3>
     ${lodging}
+    <details class="fl-cond" ${spots.length ? 'open' : ''}><summary>この近くで寄る所をメモする(任意)${spots.length ? `・${spots.length}か所` : ''}</summary>
     <div class="sec-row">
       <h3 class="sec">スポット</h3>
       <select data-field="mode" aria-label="移動手段">${Object.entries(MODES).map(([k, m]) => `<option value="${k}" ${s.mode === k ? 'selected' : ''}>${m.icon} ${m.label}</option>`).join('')}</select>
     </div>
     <ol class="spots">${list}</ol>
     ${spots.length ? '' : '<p class="empty">ここで立ち寄るスポットを追加しましょう</p>'}
-    <button class="add-btn" data-act="addSpot">＋ スポットを追加</button>
+    <button class="add-btn" data-act="addSpot">＋ 寄る所を追加</button>
+    </details>
     <div class="day-foot">
       <span>この経由地の費用 <b>${fmtJPY(costTotal(c))}</b></span>
       <button class="text-btn danger" data-act="rmStop">旅程から外す</button>
@@ -1323,7 +1324,7 @@ function popup(pos, html, onAdd) {
 async function onMapClick(e) {
   if (ui.tab === 'compare') return;
   const p = curPlan();
-  const addAndPlace = c => { commit(); placeCand(p, c); };
+  const addAndPlace = c => addNow(p, c);
   if (e.placeId) {
     e.stop(); // Google標準の吹き出しの代わりに、自前の吹き出しを出す
     try {
@@ -1403,7 +1404,7 @@ function drawMap() {
       p.stops.forEach((s, i) => {
         if (i > 0) drawLeg(p, i);
         const c = stopPlace(s);
-        if (c) { addPin(c, String(i + 1), COL.stop, `${i + 1}. ${c.name}`); pts.push(c); }
+        if (c) { addPin(c, s.lodging && !s.lodging.place ? '🛏' : String(i + 1), s.lodging && !s.lodging.place ? COL.lodge : COL.stop, `${i + 1}. ${c.name}`); pts.push(c); }
         addLodging(s);
       });
     } else {
@@ -2324,8 +2325,8 @@ function insertStop(p, c, k = p.stops.length) {
   const next = p.stops[k + 1];
   if (next) { // 次の区間は出発地が変わるので、選んでいた便は解除
     const untouched = !next.leg.flight && !num(next.leg.cost);
-    clearFlightsAround(p, [k + 1]);
-    next.leg.fromCodes = null;
+    const near = next.leg.flight && prev && kmBetween(prev, c) < 120;
+    if (!near) { clearFlightsAround(p, [k + 1]); next.leg.fromCodes = null; }
     // まだ何も決めていない区間なら、距離から移動手段を選び直す(例: 成田→ABQ の間に PHX → PHX→ABQ は車)
     if (untouched && stopPlace(next)) {
       const nm = kmBetween(c, stopPlace(next)) < 700 ? 'drive' : 'flight';
@@ -2342,7 +2343,8 @@ function bestInsert(p, c) {
     const a = k > 0 ? stopPlace(p.stops[k - 1]) : null, b = stopPlace(p.stops[k] || {});
     const cost = a && b ? kmBetween(a, c) + kmBetween(c, b) - kmBetween(a, b) : a ? kmBetween(a, c) : b ? kmBetween(c, b) : 0;
     // 先頭(日本の出発地の前)は通常ありえないので少し不利に
-    const adj = k === 0 && p.stops.length ? cost + 1e5 : cost;
+    // 遠くから着いた空港のそばの場所(ホテルなど)は、空港の前ではなく後に入れる
+    const adj = k === 0 && p.stops.length ? cost + 1e5 : a && b && kmBetween(c, b) < 120 && kmBetween(a, c) >= 120 ? cost + 300 : cost;
     if (adj < bestCost) { bestCost = adj; best = k; }
   }
   return best;
@@ -2364,48 +2366,6 @@ function addNow(p, c) {
   document.querySelectorAll('.tl-item')[k]?.scrollIntoView({ block: 'center' });
   toast(`「${c.name}」を旅程の${k + 1}番目に入れました${lost ? '(前後の便の選択は解除しました)' : ''}`, 6000,
     { label: '元に戻す', fn: () => { p.stops = before; commit(); } });
-}
-
-/* 経由地として入れる位置を選んで、旅程に入れる */
-async function placeStop(p, c) {
-  const nameOf = i => stopPlace(p.stops[i])?.name || '(削除された場所)';
-  if (!p.stops.length) { insertStop(p, c, 0); commit(); return; }
-  const rec = bestInsert(p, c);
-  const opts = [];
-  for (let k = 0; k <= p.stops.length; k++) {
-    const label = k === 0 ? `最初(${nameOf(0)}の前)`
-      : k === p.stops.length ? `最後(${nameOf(k - 1)}の後)`
-      : `${nameOf(k - 1)} と ${nameOf(k)} の間`;
-    opts.push({ v: String(k), label: label + (k === rec ? '(おすすめ)' : ''), rec: k === rec });
-  }
-  const v = await actionSheet([{ title: `「${c.name}」をどこに入れますか?` }, ...opts]);
-  if (v === '') return;
-  insertStop(p, c, +v);
-  commit();
-  toast(`「${c.name}」を旅程に入れました`);
-}
-
-/* 行きたい場所を旅程に配置する(経由地として / どこかの経由地で立ち寄り) */
-async function placeCand(p, c) {
-  const nameOf = i => stopPlace(p.stops[i])?.name || '';
-  const how = await actionSheet([
-    { title: `「${c.name}」をどう入れますか?` },
-    { v: 'stop', label: '📍 旅程の順番に入れる(次に移動する町・空港・泊まる所)' },
-    ...(p.stops.length ? [{ v: 'spot', label: '🎯 旅程にある町で立ち寄る(観光地・お店など)' }] : []),
-  ]);
-  if (how === 'stop') {
-    await placeStop(p, c);
-  } else if (how === 'spot') {
-    const rec = nearestStop(p, c);
-    const v = await actionSheet([
-      { title: 'どこで立ち寄りますか?' },
-      ...p.stops.map((s, i) => ({ v: String(i), label: `${i + 1}. ${nameOf(i)}${i === rec ? '(いちばん近い)' : ''}`, rec: i === rec })),
-    ]);
-    if (v === '') return;
-    p.stops[+v].spots.push(c.id);
-    commit();
-    toast(`「${c.name}」を ${nameOf(+v)} に入れました`);
-  }
 }
 
 async function editLeg(p, i) {
@@ -2456,26 +2416,58 @@ async function editRental(p, r) {
   if (!rentalRange(p, x)) toast('返す場所が、旅程で借りる場所より後になるように選んでください', 5000);
 }
 
+/* ホテルを旅程の1つの場所として入れる。ホテルとして入れた場所から探したときは置き換え、それ以外はその場所の次に入れる */
+async function placeHotel(p, i, h, lodging, cin, cout) {
+  const s = p.stops[i];
+  let pl = h;
+  if (!Number.isFinite(pl.lat) || !Number.isFinite(pl.lng)) { // 位置が分からないホテルは名前で調べる
+    try { pl = { ...(await searchPlaces(h.name))[0], name: h.name }; } catch {}
+  }
+  if (!Number.isFinite(pl?.lat) || !Number.isFinite(pl?.lng)) { toast('ホテルの場所が分かりませんでした。「＋ 場所を追加」で検索して入れてください', 6000); return; }
+  const before = clone(p.stops);
+  const c = data.candidates.find(x => x.name === pl.name && kmBetween(x, pl) < 0.3) || ensureCand(pl);
+  let k = i;
+  if (s.lodging && !s.lodging.place) s.candId = c.id;
+  else { s.lodging = null; k = i + 1; insertStop(p, c, k); }
+  p.stops[k].lodging = { ...lodging, place: null };
+  p.stops[k].nightsManual = false;
+  setLodgingDates(p, k, cin, cout);
+  ui.stop = -1;
+  commit();
+  document.querySelectorAll('.tl-item')[k]?.scrollIntoView({ block: 'center' });
+  toast(`「${c.name}」を旅程の${k + 1}番目に入れました`, 6000, { label: '元に戻す', fn: () => { p.stops = before; commit(); } });
+}
+
+/* 「ここに泊まる」のチェック */
+async function toggleStay(p, i, on) {
+  const s = p.stops[i];
+  if (on) { await editLodging(p, s); render(true); return; }
+  const old = s.lodging;
+  s.lodging = null;
+  commit();
+  toast('泊まらない場所にしました', 6000, { label: '元に戻す', fn: () => { s.lodging = old; commit(); } });
+}
+
 async function editLodging(p, s) {
-  const i = p.stops.indexOf(s), auto = stayDates(p, i);
+  const i = p.stops.indexOf(s), isNew = !s.lodging, auto = { cin: (i > 0 && s.leg.date) || '', cout: p.stops[i + 1]?.leg.date || '' };
+  if (!isNew) Object.assign(auto, stayDates(p, i));
+  if (auto.cout <= auto.cin) auto.cout = '';
   let l = { place: null, cost: 0, cur: 'USD', note: '', ...s.lodging };
-  l.cin ||= auto.cin; l.cout ||= auto.cout;
-  let v;
+  l.cin ||= auto.cin; l.cout ||= auto.cout;  let v;
   for (;;) {
-  v = await formDialog('宿', [
-    { name: 'place', type: 'place', label: 'ホテル・宿', value: l.place },
+  v = await formDialog(`🛏 ${s.lodging?.place?.name || stopPlace(s)?.name || ''} に泊まる`, [
     { name: 'cin', type: 'date', label: 'チェックイン', value: l.cin },
     { name: 'cout', type: 'date', label: 'チェックアウト', value: l.cout },
     { name: 'cost', curName: 'cur', type: 'money', label: '1泊の料金(税・リゾートフィー込み)', value: l.cost, cur: l.cur },
     { name: 'note', label: 'メモ', value: l.note },
-  ], { deletable: !!s.lodging });
+  ], { deletable: !!s.lodging, deleteLabel: '泊まらない' });
   if (!v) return;
   if (v._delete || (!v.cin && !v.cout) || (v.cin && v.cout > v.cin)) break;
   alert(v.cin && v.cout ? 'チェックアウトは、チェックインより後の日にしてください' : 'チェックインとチェックアウトの両方を入れてください');
   l = v; // 入力した内容を残して開き直す
   }
   if (v._delete) s.lodging = null;
-  else { s.lodging = { ...(s.lodging?.hotel && v.place?.name === s.lodging.place?.name ? { hotel: s.lodging.hotel } : {}), ...v }; setLodgingDates(p, i, v.cin, v.cout); }
+  else { s.lodging = { place: s.lodging?.place || null, ...(s.lodging?.hotel ? { hotel: s.lodging.hotel } : {}), ...v }; setLodgingDates(p, i, v.cin, v.cout); }
   commit();
 }
 
@@ -2731,7 +2723,7 @@ $('#view').addEventListener('click', e => {
     case 'addRental': editRental(p); break;
     case 'editRental': editRental(p, rentalsOf(p).find(r => r.id === t.dataset.id)); break;
     case 'findHotel': openHotelSearch(p, ui.stop); break;
-    case 'copyLodging': s.lodging = { ...clone(p.stops[ui.stop - 1].lodging), cin: '', cout: '' }; commit(); break;
+    case 'hotelToStop': { const l = s.lodging, x = stayDates(p, ui.stop), own = ownLodgingDates(s); placeHotel(p, ui.stop, l.place, clone(l), own ? l.cin : x.cin, own ? l.cout : x.cout); break; }
     case 'addSpot':
       openPicker({
         title: `${stopPlace(s)?.name || ''} で立ち寄る場所`, multi: true, cands: true, plan: p,
@@ -2760,6 +2752,7 @@ $('#view').addEventListener('change', e => {
   const p = curPlan();
   const s = p.stops[ui.stop];
   const v = e.target.value;
+  if (f === 'stay') { toggleStay(p, +e.target.dataset.i, e.target.checked); return; }
   if (f === 'plan') { ui.planId = v; ui.stop = -1; }
   else if (f === 'mode') s.mode = v;
   else if (f === 'nights') {
